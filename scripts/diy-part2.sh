@@ -36,9 +36,9 @@ if [ -f "$SINGBOX_MK" ]; then
     if ! grep -q "^RSTRIP:=:" "$SINGBOX_MK"; then
         sed -i '/^include \$(INCLUDE_DIR)\/package.mk/a RSTRIP:=:' "$SINGBOX_MK"
     fi
-    # 在 install 阶段先 strip 再执行 upx --lzma --best 压缩
+    # 在 install 阶段先 strip 再执行 upx --lzma --best 压缩（使用新版 upx 5.x）
     if ! grep -q "upx --lzma" "$SINGBOX_MK"; then
-        sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tif command -v upx >/dev/null 2>&1; then upx --lzma --best $(1)/usr/bin/sing-box && upx -t $(1)/usr/bin/sing-box; fi' "$SINGBOX_MK"
+        sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tls -lh $(1)/usr/bin/sing-box\n\tif command -v upx >/dev/null 2>&1; then upx --lzma --best $(1)/usr/bin/sing-box && upx -t $(1)/usr/bin/sing-box && ls -lh $(1)/usr/bin/sing-box; fi' "$SINGBOX_MK"
     fi
     echo "    已应用 sing-box strip + UPX 补丁。"
 fi
