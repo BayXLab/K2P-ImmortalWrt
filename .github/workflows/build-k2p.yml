@@ -70,9 +70,12 @@ jobs:
           ./scripts/diy-part1.sh "$PWD/immortalwrt"
           cd immortalwrt
           ./scripts/feeds update -a
-          # 优先使用 passwall_packages 中的最新 sing-box (v1.12+，支持 AnyTLS)
-          rm -rf feeds/packages/net/sing-box
+          # 优先使用 passwall_packages 中的最新 sing-box (v1.12+，支持 AnyTLS) 与最新 PassWall
+          rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
+          ./scripts/feeds update -i
           ./scripts/feeds install -a
+          ./scripts/feeds install -a -f -p passwall_packages
+          ./scripts/feeds install -a -f -p passwall_luci
           cd ..
           ./scripts/diy-part2.sh "$PWD/immortalwrt"
 

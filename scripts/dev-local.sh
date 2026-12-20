@@ -32,8 +32,11 @@ case "$CMD" in
         bash "$REPO_ROOT/scripts/diy-part1.sh" "$REPO_ROOT/immortalwrt"
         cd "$REPO_ROOT/immortalwrt"
         ./scripts/feeds update -a
-        rm -rf feeds/packages/net/sing-box
+        rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
+        ./scripts/feeds update -i
         ./scripts/feeds install -a
+        ./scripts/feeds install -a -f -p passwall_packages
+        ./scripts/feeds install -a -f -p passwall_luci
         bash "$REPO_ROOT/scripts/diy-part2.sh" "$REPO_ROOT/immortalwrt"
         cp "$REPO_ROOT/configs/k2p_a1_lite.config" .config
         make defconfig
