@@ -244,6 +244,7 @@ jobs:
           # postinst: enable init.d services (START= and STOP=) safely both offline (IPKG_INSTROOT) and live
           postinst_lines = ['#!/bin/sh']
           init_dir = data_dir / 'etc' / 'init.d'
+          instroot = '$' + '{IPKG_INSTROOT:-}'
           if init_dir.is_dir():
               for svc in sorted(init_dir.iterdir()):
                   if svc.is_file():
@@ -253,14 +254,14 @@ jobs:
                       if m_start:
                           prio = m_start.group(1)
                           postinst_lines.append(
-                              f'mkdir -p "${{IPKG_INSTROOT:-}}/etc/rc.d" && '
-                              f'ln -sf "../init.d/{svc.name}" "${{IPKG_INSTROOT:-}}/etc/rc.d/S{prio}{svc.name}"'
+                              f'mkdir -p "{instroot}/etc/rc.d" && '
+                              f'ln -sf "../init.d/{svc.name}" "{instroot}/etc/rc.d/S{prio}{svc.name}"'
                           )
                       if m_stop:
                           stop_prio = m_stop.group(1)
                           postinst_lines.append(
-                              f'mkdir -p "${{IPKG_INSTROOT:-}}/etc/rc.d" && '
-                              f'ln -sf "../init.d/{svc.name}" "${{IPKG_INSTROOT:-}}/etc/rc.d/K{stop_prio}{svc.name}"'
+                              f'mkdir -p "{instroot}/etc/rc.d" && '
+                              f'ln -sf "../init.d/{svc.name}" "{instroot}/etc/rc.d/K{stop_prio}{svc.name}"'
                           )
           postinst_lines += [
               'if [ -z "${IPKG_INSTROOT:-}" ]; then',
