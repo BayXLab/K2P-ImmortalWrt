@@ -25,4 +25,22 @@ for p in "$REPO_ROOT"/patches/*.patch; do
 done
 shopt -u nullglob
 
+echo "==> [diy-part2] 优化 sing-box 体积（strip + UPX LZMA 压缩，适配 K2P 16MB 闪存） ..."
+SINGBOX_MK="$OPENWRT_DIR/feeds/passwall_packages/sing-box/Makefile"
+if [ -f "$SINGBOX_MK" ]; then
+    # 注入 -s -w 去除 Go 符号表与调试信息
+    if ! grep -q "GO_PKG_LDFLAGS:=-s -w" "$SINGBOX_MK"; then
+        sed -i '/GO_PKG_LDFLAGS_X:=/a GO_PKG_LDFLAGS:=-s -w' "$SINGBOX_MK"
+    fi
+    # 禁用 OpenWrt 对已 UPX 压缩二进制的二次 strip（防止损坏 UPX 头）
+    if ! grep -q "^RSTRIP:=:" "$SINGBOX_MK"; then
+        sed -i '/^include \$(INCLUDE_DIR)\/package.mk/a RSTRIP:=:' "$SINGBOX_MK"
+    fi
+    # 在 install 阶段先 strip 再执行 upx --lzma --best 压缩
+    if ! grep -q "upx --lzma" "$SINGBOX_MK"; then
+        sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tif command -v upx >/dev/null 2>&1; then upx --lzma --best $(1)/usr/bin/sing-box && upx -t $(1)/usr/bin/sing-box; fi' "$SINGBOX_MK"
+    fi
+    echo "    已应用 sing-box strip + UPX 补丁。"
+fi
+
 echo "==> [diy-part2] 定制完成。"
