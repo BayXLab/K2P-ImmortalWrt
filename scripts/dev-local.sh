@@ -7,6 +7,9 @@
 
 set -euo pipefail
 
+# Avoid WSL2 inheriting Windows PATH entries containing spaces/relative paths (breaks OpenWrt find -execdir)
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CMD="${1:-help}"
 BRANCH="openwrt-24.10"

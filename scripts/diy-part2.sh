@@ -36,11 +36,31 @@ if [ -f "$SINGBOX_MK" ]; then
     if ! grep -q "^RSTRIP:=:" "$SINGBOX_MK"; then
         sed -i '/^include \$(INCLUDE_DIR)\/package.mk/a RSTRIP:=:' "$SINGBOX_MK"
     fi
+    # 在 Build/Prepare 阶段调用 singbox-trim.sh 裁剪冗余协议与子命令（保留 anytls/hysteria2/vless/trojan/vmess/ss）
+    if ! grep -q "singbox-trim.sh" "$SINGBOX_MK"; then
+        awk -v trim="$REPO_ROOT/scripts/singbox-trim.sh" '
+            /^\$\(eval \$\(call GoBinPackage,sing-box\)\)/ {
+                print "define Build/Prepare"
+                print "\t$(call Build/Prepare/Default)"
+                print "\tbash " trim " $(PKG_BUILD_DIR)"
+                print "endef"
+                print ""
+            }
+            { print }
+        ' "$SINGBOX_MK" > "$SINGBOX_MK.tmp" && mv "$SINGBOX_MK.tmp" "$SINGBOX_MK"
+    fi
     # 在 install 阶段先 strip 再执行 upx --lzma --best 压缩（使用新版 upx 5.x）
     if ! grep -q "upx --lzma" "$SINGBOX_MK"; then
         sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tls -lh $(1)/usr/bin/sing-box\n\tif command -v upx >/dev/null 2>&1; then upx --lzma --best $(1)/usr/bin/sing-box && upx -t $(1)/usr/bin/sing-box && ls -lh $(1)/usr/bin/sing-box; fi' "$SINGBOX_MK"
     fi
     echo "    已应用 sing-box strip + UPX 补丁。"
+fi
+
+echo "==> [diy-part2] 精简 PassWall 预置 chnlist（1.4MB 文本，刷机后可按需在线更新规则） ..."
+PW_CHNLIST="$OPENWRT_DIR/feeds/passwall_luci/luci-app-passwall/root/usr/share/passwall/rules/chnlist"
+if [ -f "$PW_CHNLIST" ]; then
+    : > "$PW_CHNLIST"
+    echo "    已清空预置 chnlist（保留空文件兼容脚本）。"
 fi
 
 echo "==> [diy-part2] 定制完成。"
