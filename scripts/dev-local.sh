@@ -32,6 +32,8 @@ case "$CMD" in
         bash "$REPO_ROOT/scripts/diy-part1.sh" "$REPO_ROOT/immortalwrt"
         cd "$REPO_ROOT/immortalwrt"
         ./scripts/feeds update -a
+        rm -rf feeds/packages/lang/golang
+        git clone --depth 1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
         rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
         ./scripts/feeds update -i
         ./scripts/feeds install -a

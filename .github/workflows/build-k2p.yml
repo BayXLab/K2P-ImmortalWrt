@@ -70,6 +70,9 @@ jobs:
           ./scripts/diy-part1.sh "$PWD/immortalwrt"
           cd immortalwrt
           ./scripts/feeds update -a
+          # 升级 Go 工具链至 1.26.x（sing-box 1.14+ 必需）
+          rm -rf feeds/packages/lang/golang
+          git clone --depth 1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
           # 优先使用 passwall_packages 中的最新 sing-box (v1.12+，支持 AnyTLS) 与最新 PassWall
           rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
           ./scripts/feeds update -i
