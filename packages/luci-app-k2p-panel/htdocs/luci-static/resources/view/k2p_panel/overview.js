@@ -3,6 +3,7 @@
 'require rpc';
 'require poll';
 'require ui';
+'require dom';
 
 var callStatus = rpc.declare({
 	object: 'luci.k2p_panel',
@@ -17,9 +18,9 @@ var callRunAction = rpc.declare({
 	expect: {}
 });
 
-function formatMB(kb) {
-	if (!kb || kb <= 0) return '0.0 MB';
-	return (kb / 1024).toFixed(1) + ' MB';
+function formatMiB(kb) {
+	if (!kb || kb <= 0) return '0.0 ' + _('MiB');
+	return (kb / 1024).toFixed(1) + ' ' + _('MiB');
 }
 
 function formatUptime(sec) {
@@ -27,7 +28,34 @@ function formatUptime(sec) {
 	var d = Math.floor(sec / 86400);
 	var h = Math.floor((sec % 86400) / 3600);
 	var m = Math.floor((sec % 3600) / 60);
-	return (d > 0 ? d + 'd ' : '') + h + 'h ' + m + 'm';
+	return (d > 0 ? d + _('d') + ' ' : '') + h + _('h') + ' ' + m + _('m');
+}
+
+function clampInterval(val) {
+	var n = Number(val);
+	if (!isFinite(n) || Math.floor(n) !== n) return 5;
+	return Math.max(2, Math.min(60, n));
+}
+
+function renderProxyStatus(data) {
+	var sb = data.singbox_running === true;
+	var cdns = data.chinadns_running === true;
+	var running = sb || cdns || Number(data.proxy_running) === 1;
+
+	if (!running) {
+		return E('span', {
+			'style': 'color:var(--error-color-high,#c62828);font-weight:bold'
+		}, _('Stopped'));
+	}
+
+	var parts = [];
+	if (sb) parts.push('sing-box');
+	if (cdns) parts.push('chinadns-ng');
+	var label = parts.length > 0 ? _('Running') + ' (' + parts.join(' / ') + ')' : _('Running');
+
+	return E('span', {
+		'style': 'color:var(--success-color-high,#2e7d32);font-weight:bold'
+	}, label);
 }
 
 function renderStatusTable(data) {
@@ -37,51 +65,92 @@ function renderStatusTable(data) {
 
 	var rows = [
 		[_('Custom Note'), data.custom_note || '-'],
-		[_('Service Enabled'), data.enabled ? _('Enabled') : _('Disabled')],
-		[_('Proxy Core Status'), data.proxy_running
-			? E('span', { 'style': 'color:#2e7d32;font-weight:bold' }, _('Running'))
-			: E('span', { 'style': 'color:#c62828;font-weight:bold' }, _('Stopped'))],
+		[_('Service Enabled'), Number(data.enabled) === 1 ? _('Enabled') : _('Disabled')],
+		[_('Proxy Core Status'), renderProxyStatus(data)],
 		[_('System Uptime'), formatUptime(data.uptime)],
 		[_('Load Average'), data.load_avg || '-'],
-		[_('Memory (Used / Total)'), formatMB(memUsed) + ' / ' + formatMB(memTotal) + ' (' + _('Avail') + ': ' + formatMB(memAvail) + ')'],
-		[_('Overlay Flash (Avail / Total)'), formatMB(data.overlay_avail_kb) + ' / ' + formatMB(data.overlay_total_kb)]
+		[_('Memory (Used / Total)'), formatMiB(memUsed) + ' / ' + formatMiB(memTotal) + ' (' + _('Avail') + ': ' + formatMiB(memAvail) + ')'],
+		[_('Overlay Flash (Used / Avail / Total)'), formatMiB(data.overlay_used_kb) + ' / ' + formatMiB(data.overlay_avail_kb) + ' / ' + formatMiB(data.overlay_total_kb)]
 	];
 
 	return E('table', { 'class': 'table' },
-		rows.map(function(row) {
+		E('tbody', {}, rows.map(function(row) {
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left', 'width': '35%' }, E('strong', {}, row[0])),
 				E('td', { 'class': 'td left' }, row[1])
 			]);
-		})
+		}))
 	);
 }
 
 return view.extend({
+	pollFn: null,
+	statusBox: null,
+	noticeBox: null,
+
 	load: function() {
-		return callStatus();
+		return callStatus().catch(function() {
+			return null;
+		});
 	},
 
-	handleAction: function(actionName) {
+	refreshStatus: function() {
+		var self = this;
+		return callStatus().then(function(data) {
+			if (!self.statusBox || !self.statusBox.isConnected)
+				return;
+			if (self.noticeBox)
+				self.noticeBox.style.display = 'none';
+			dom.content(self.statusBox, renderStatusTable(data || {}));
+		}).catch(function() {
+			if (self.noticeBox && self.noticeBox.isConnected)
+				self.noticeBox.style.display = '';
+		});
+	},
+
+	handleAction: function(actionName, ev) {
+		var self = this;
+		var btn = (ev && ev.currentTarget && ev.currentTarget.tagName === 'BUTTON')
+			? ev.currentTarget
+			: null;
+
+		if (btn)
+			btn.disabled = true;
+
 		return callRunAction(actionName).then(function(res) {
-			ui.addNotification(null, E('p', {}, res.message || _('Done')), res.code === 0 ? 'info' : 'warning');
+			var ok = res && res.code === 0;
+			var msg = (res && res.message) ? _(res.message) : (ok ? _('Done') : _('Action failed'));
+			ui.addNotification(null, E('p', {}, msg), ok ? 'info' : 'warning');
+			if (ok)
+				return self.refreshStatus();
 		}).catch(function(err) {
 			ui.addNotification(null, E('p', {}, String(err)), 'error');
+		}).then(function() {
+			if (btn)
+				btn.disabled = false;
 		});
 	},
 
 	render: function(initialData) {
-		var statusBox = E('div', { 'id': 'k2p-panel-status' }, renderStatusTable(initialData || {}));
+		var self = this;
+		var hasInitial = initialData !== null && typeof initialData === 'object';
+		var interval = clampInterval(hasInitial ? initialData.refresh_interval : 5);
 
-		poll.add(function() {
-			return callStatus().then(function(data) {
-				var el = document.getElementById('k2p-panel-status');
-				if (el) {
-					el.innerHTML = '';
-					el.appendChild(renderStatusTable(data || {}));
-				}
-			});
-		}, 5);
+		this.noticeBox = E('div', {
+			'class': 'alert-message warning',
+			'style': hasInitial ? 'display:none;margin-bottom:8px;' : 'margin-bottom:8px;'
+		}, _('Status refresh failed'));
+
+		this.statusBox = E('div', { 'id': 'k2p-panel-status' },
+			renderStatusTable(hasInitial ? initialData : {}));
+
+		if (this.pollFn)
+			poll.remove(this.pollFn);
+
+		this.pollFn = function() {
+			return self.refreshStatus();
+		};
+		poll.add(this.pollFn, interval);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('K2P Control Panel')),
@@ -89,7 +158,8 @@ return view.extend({
 				_('Custom LuCI Web panel template for Phicomm K2P A1 (ImmortalWrt 24.10).')),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Runtime Overview')),
-				statusBox
+				this.noticeBox,
+				this.statusBox
 			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Quick Actions')),

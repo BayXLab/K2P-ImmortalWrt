@@ -1,17 +1,31 @@
 #!/usr/bin/env bash
-# 精简 sing-box 源码：仅保留 K2P 路由器透明代理客户端必需协议与子命令
+# 精简 sing-box 源码（面向 sing-box 1.14.x include/registry.go 7 参数 box.Context 签名）：
+# 仅保留 K2P 路由器透明代理客户端必需协议与子命令
+# 保留特性标签（见 k2p_a1_lite.config）：with_quic（仅注册 hysteria2）、with_utls（AnyTLS / VLESS Reality）
 # 保留入站：redirect / tproxy / direct / socks / http / mixed
 # 保留出站：anytls / hysteria2 / vless / trojan / vmess / shadowsocks / socks / http / direct / block / selector / urltest
 # 保留 DNS：tcp / udp / tls / https / hosts / local / fakeip
 # 保留 CLI：run / check / version
-# 移除：tun / ssh / tor / snell / shadowtls / naive / bridge / openconnect / openvpn / api / geoip / geosite / tools / schema / generate / rule-set / format / merge / 服务端入站
+# 移除协议/传输：tun / ssh / tor / snell / shadowtls / naive / bridge / openconnect / openvpn / hysteria (v1) / tuic / DoQ & DoH3 (dns/transport/quic, h3) / 服务端入站
+# 移除 CLI：api / geoip / geosite / tools / schema / generate / rule-set / format / merge / generate_completions
 set -euo pipefail
 
 SB_DIR="${1:?Usage: singbox-trim.sh <sing-box-source-dir>}"
 
-if [ ! -f "$SB_DIR/include/registry.go" ]; then
-    echo "WARN: $SB_DIR/include/registry.go not found, skipping sing-box trim."
-    exit 0
+for req in "$SB_DIR/include/registry.go" "$SB_DIR/include/quic.go"; do
+    if [ ! -f "$req" ]; then
+        echo "ERROR: $req not found; upstream sing-box layout changed, aborting trim."
+        exit 1
+    fi
+done
+
+if [ ! -d "$SB_DIR/cmd/sing-box" ]; then
+    echo "ERROR: $SB_DIR/cmd/sing-box not found; upstream sing-box layout changed, aborting trim."
+    exit 1
+fi
+
+if [ ! -f "$SB_DIR/include/quic_stub.go" ]; then
+    echo "WARN: $SB_DIR/include/quic_stub.go not found; disabling with_quic may fail to compile."
 fi
 
 cat > "$SB_DIR/include/registry.go" <<'EOF'

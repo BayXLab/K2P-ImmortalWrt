@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: 'ImmortalWrt 分支'
-        required: true
-        default: 'openwrt-24.10'
+        description: 'ImmortalWrt 分支 / 标签 / commit SHA（留空使用固定 SHA）'
+        required: false
+        default: '24a662bd8309844ccf51aba419de4978f4de3876'
       release_tag:
         description: '是否自动创建 GitHub Release 发布固件'
         type: boolean
@@ -15,31 +15,57 @@ on:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
+      - 'k2p-*'
     paths:
       - 'configs/**'
       - 'feeds/**'
       - 'files/**'
       - 'packages/**'
-      - 'patches/**'
+      - 'patches/*.patch'
       - 'scripts/**'
       - '.github/workflows/build-k2p.yml'
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   IMMORTALWRT_REPO: https://github.com/immortalwrt/immortalwrt.git
-  IMMORTALWRT_BRANCH: ${{ github.event.inputs.branch || 'openwrt-24.10' }}
+  IMMORTALWRT_REF: ${{ inputs.branch || '24a662bd8309844ccf51aba419de4978f4de3876' }} # openwrt-24.10
+  GOLANG_REPO: https://github.com/sbwml/packages_lang_golang.git
+  GOLANG_REF: '93c6dbd1dd25dc66ab67772cf9751a719554bfba' # 26.x
   CONFIG_FILE: configs/k2p_a1_lite.config
   TZ: Asia/Shanghai
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      safe_ref: ${{ steps.meta.outputs.safe_ref }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare build metadata
+        id: meta
+        run: |
+          SAFE_REF="$(printf '%s' "$IMMORTALWRT_REF" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')"
+          SAFE_REF="${SAFE_REF:0:24}"
+          if [ -z "$SAFE_REF" ]; then
+            SAFE_REF="default"
+          fi
+          echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=k2p-a1-immortalwrt-${SAFE_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Free up runner disk space
         run: |
@@ -48,21 +74,35 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update -y
-          sudo apt-get install -y \
-            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
-            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
-            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
-            libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
-            libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch \
-            pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons \
-            squashfs-tools subversion swig texinfo uglifyjs unzip vim wget \
-            xmlto xxd zlib1g-dev
+          PACKAGES=(
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential
+            bzip2 cmake cpio curl device-tree-compiler fastjar file flex gawk gettext
+            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386
+            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev
+            libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev
+            libssl-dev libtool ninja-build p7zip p7zip-full patch pkgconf python3
+            python3-pyelftools python3-setuptools rsync squashfs-tools swig texinfo
+            time uglifyjs unzip wget xmlto xxd zlib1g-dev
+          )
+          for attempt in 1 2 3; do
+            if sudo apt-get update -y && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PACKAGES[@]}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "ERROR: Failed to install build dependencies after 3 attempts." >&2
+              exit 1
+            fi
+            echo "Retrying apt-get install (attempt $((attempt + 1))/3)..."
+            sleep 10
+          done
 
-      - name: Clone ImmortalWrt source
+      - name: Fetch ImmortalWrt source
         run: |
-          git clone --depth 1 -b "$IMMORTALWRT_BRANCH" "$IMMORTALWRT_REPO" immortalwrt
+          git init immortalwrt
+          git -C immortalwrt remote add origin "$IMMORTALWRT_REPO"
+          git -C immortalwrt fetch --depth 1 origin "$IMMORTALWRT_REF"
+          git -C immortalwrt checkout --detach FETCH_HEAD
+          git -C immortalwrt log -1 --oneline
 
       - name: Update and install feeds
         run: |
@@ -70,10 +110,14 @@ jobs:
           ./scripts/diy-part1.sh "$PWD/immortalwrt"
           cd immortalwrt
           ./scripts/feeds update -a
-          # 升级 Go 工具链至 1.26.x（sing-box 1.14+ 必需）
+          # 升级 Go 工具链至固定 26.x commit（sing-box 1.14+ 必需）
           rm -rf feeds/packages/lang/golang
-          git clone --depth 1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
-          # 优先使用 passwall_packages 中的最新 sing-box (v1.12+，支持 AnyTLS) 与最新 PassWall
+          git init feeds/packages/lang/golang
+          git -C feeds/packages/lang/golang remote add origin "$GOLANG_REPO"
+          git -C feeds/packages/lang/golang fetch --depth 1 origin "$GOLANG_REF"
+          git -C feeds/packages/lang/golang checkout --detach FETCH_HEAD
+          git -C feeds/packages/lang/golang log -1 --oneline
+          # 优先使用 passwall_packages 中的最新 sing-box (1.14.x，支持 AnyTLS) 与 PassWall
           rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
           ./scripts/feeds update -i
           ./scripts/feeds install -a
@@ -82,24 +126,83 @@ jobs:
           cd ..
           ./scripts/diy-part2.sh "$PWD/immortalwrt"
 
-      - name: Load K2P A1 config
+      - name: Load K2P A1 config and verify resolved symbols
+        working-directory: immortalwrt
         run: |
-          cp "$CONFIG_FILE" immortalwrt/.config
-          cd immortalwrt
+          cp "../$CONFIG_FILE" .config
           make defconfig
+          ./scripts/diffconfig.sh > diffconfig
+          fail=0
+          assert_enabled() {
+            local sym="$1"
+            if ! grep -qx "${sym}=y" .config; then
+              echo "::error::Expected ${sym}=y in resolved .config"
+              fail=1
+            fi
+          }
+          assert_not_enabled() {
+            local sym="$1"
+            if grep -qE "^${sym}=[ym]$" .config; then
+              echo "::error::Expected ${sym} to be unset in resolved .config"
+              fail=1
+            fi
+          }
+          if ! grep -qx "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256" .config; then
+            echo "::error::Expected CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256 in resolved .config"
+            fail=1
+          fi
+          assert_not_enabled "CONFIG_PACKAGE_libopenssl"
+          assert_enabled "CONFIG_PACKAGE_sing-box"
+          assert_enabled "CONFIG_PACKAGE_luci-app-passwall"
+          assert_enabled "CONFIG_PACKAGE_luci-app-k2p-panel"
+          assert_enabled "CONFIG_LUCI_LANG_zh_Hans"
+          assert_enabled "CONFIG_PACKAGE_luci-i18n-k2p-panel-zh-cn"
+          assert_enabled "CONFIG_SING_BOX_BUILD_QUIC"
+          assert_enabled "CONFIG_SING_BOX_BUILD_UTLS"
+          assert_not_enabled "CONFIG_SING_BOX_BUILD_ACME"
+          assert_not_enabled "CONFIG_SING_BOX_BUILD_GVISOR"
+          if [ "$fail" -ne 0 ]; then
+            echo "Resolved diffconfig:"
+            cat diffconfig
+            exit 1
+          fi
+          {
+            echo "### Resolved diffconfig"
+            echo '```ini'
+            cat diffconfig
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache package downloads (dl/)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: immortalwrt/dl
+          key: dl-${{ runner.os }}-${{ env.IMMORTALWRT_REF }}-${{ env.GOLANG_REF }}-${{ hashFiles('configs/k2p_a1_lite.config', 'feeds/feeds.conf.append') }}
+          restore-keys: |
+            dl-${{ runner.os }}-${{ env.IMMORTALWRT_REF }}-
+            dl-${{ runner.os }}-
 
       - name: Download package sources
         working-directory: immortalwrt
         run: |
           make download -j8
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+          SMALL_FILES="$(find dl -type f -size -1024c 2>/dev/null || true)"
+          if [ -n "$SMALL_FILES" ]; then
+            echo "Removing suspicious (<1024 B) downloads and retrying:"
+            echo "$SMALL_FILES"
+            echo "$SMALL_FILES" | xargs -r ls -l
+            echo "$SMALL_FILES" | xargs -r rm -f
+            make download -j1 V=s
+          fi
 
       - name: Compile firmware
         working-directory: immortalwrt
         run: |
           echo "Compiling with $(nproc) threads..."
-          make -j$(nproc) || make -j1 V=s
+          if ! make -j"$(nproc)"; then
+            echo "::warning::Parallel build failed; falling back to make -j1 V=s"
+            make -j1 V=s
+          fi
 
       - name: Check 16MB flash size limit
         run: |
@@ -109,28 +212,62 @@ jobs:
         run: |
           mkdir -p output
           cp immortalwrt/bin/targets/ramips/mt7621/*phicomm_k2p* output/
-          cp immortalwrt/bin/targets/ramips/mt7621/sha256sums output/ 2>/dev/null || true
-          find immortalwrt/bin/packages -name '*k2p-panel*.ipk' -exec cp {} output/ \; || true
+          cp immortalwrt/diffconfig output/diffconfig
+          if [ -f immortalwrt/bin/targets/ramips/mt7621/config.buildinfo ]; then
+            cp immortalwrt/bin/targets/ramips/mt7621/config.buildinfo output/config.buildinfo
+          fi
+          find immortalwrt/bin/packages -type f -name '*k2p-panel*.ipk' -exec cp {} output/ \;
+          if [ -z "$(find output -maxdepth 1 -type f -name '*k2p-panel*.ipk')" ]; then
+            echo "::error::Expected at least one *k2p-panel*.ipk in output/"
+            exit 1
+          fi
+          rm -f output/sha256sums
+          (cd output && sha256sum -- * > sha256sums)
           ls -lh output/
 
       - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: k2p-a1-immortalwrt-${{ env.IMMORTALWRT_BRANCH }}
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: output/*
           retention-days: 14
 
-      - name: Publish GitHub Release
-        if: ${{ github.event_name == 'push' || github.event.inputs.release_tag == 'true' }}
-        uses: softprops/action-gh-release@v2
+  release:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag) }}
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download firmware artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          tag_name: k2p-a1-${{ github.run_number }}
-          name: K2P A1 ImmortalWrt (${{ env.IMMORTALWRT_BRANCH }} #${{ github.run_number }})
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: output
+
+      - name: Determine release tag
+        id: rel
+        run: |
+          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="k2p-a1-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: K2P A1 ImmortalWrt (${{ needs.build.outputs.safe_ref }} ${{ steps.rel.outputs.tag }})
           body: |
             ### 斐讯 K2P A1 定制软路由固件
-            - **底座**：ImmortalWrt `${{ env.IMMORTALWRT_BRANCH }}` (`ramips/mt7621`, `phicomm_k2p`)
-            - **代理核心**：PassWall + 单内核 `sing-box`（支持 AnyTLS / Hysteria2 / VLESS / Trojan / VMess，nftables 透明代理）
-            - **自定义插件**：`luci-app-k2p-panel`（二次开发控制面板模板）
-            - **默认管理后台**：`http://192.168.6.1`（账号 `root`，默认无密码）
-            - **Breed 刷机**：在 Breed 固件更新页选择 `*phicomm_k2p-squashfs-sysupgrade.bin` 刷入即可。
+            - **底座**：ImmortalWrt `${{ env.IMMORTALWRT_REF }}` (`ramips/mt7621`, `phicomm_k2p`, `256KB` SquashFS XZ, 无 UPX, 全量 mbedTLS)
+            - **代理核心**：PassWall + 单内核 `sing-box` 1.14.x（Go `26.x`，支持 **AnyTLS / Hysteria2 / VLESS / Trojan / VMess / Shadowsocks**，nftables 透明代理）
+            - **自定义插件**：`luci-app-k2p-panel`（二次开发控制面板模板，原生 `ucode` RPCD 后端）
+            - **默认管理后台**：`http://192.168.6.1` 或 `https://192.168.6.1`（自签名证书；账号 `root`，首次**无密码**，请登录后立即设置）
+            - **无线默认状态**：首次开机默认**关闭全部无线射频**（`disabled='1'`），请先用网线连接 LAN 口设置 `root` 密码与 Wi-Fi 加密后再开启。
+            - **Breed 刷机警告**：在 Breed 固件更新页选择 `*phicomm_k2p-squashfs-sysupgrade.bin`，**闪存布局务必选择 `斐讯（0xA0000）`**（分区 `0xf60000` = `16,121,856` bytes），切勿选错布局！
           files: output/*

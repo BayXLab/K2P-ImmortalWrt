@@ -1,3 +1,3 @@
-# PassWall 核心依赖与 LuCI 前端源（OpenWrt / ImmortalWrt 24.10 官方维护地址）
-src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
-src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main
+# PassWall 核心依赖与 LuCI 前端源（OpenWrt / ImmortalWrt 24.10，固定 commit SHA 确保可复现）
+src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^bebbcc24c9d6b2736763d0b35f478ca294d4d52c
+src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git^a84a571facfba3fa0f7eed96639e5069d40f2be7

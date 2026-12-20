@@ -1,7 +1,11 @@
 msgid ""
 msgstr ""
+"Project-Id-Version: luci-app-k2p-panel 1.0.0\n"
+"MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
 "Language: zh_Hans\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
 
 msgid "K2P Control Panel"
 msgstr "K2P 控制面板"
@@ -25,13 +29,13 @@ msgid "Reload Panel Service"
 msgstr "重载面板服务"
 
 msgid "Drop Page Caches"
-msgstr "释放内存缓存"
+msgstr "释放页面缓存"
 
 msgid "Custom Note"
 msgstr "自定义备注"
 
 msgid "Service Enabled"
-msgstr "服务状态"
+msgstr "服务启用状态"
 
 msgid "Enabled"
 msgstr "已启用"
@@ -51,6 +55,18 @@ msgstr "未运行"
 msgid "System Uptime"
 msgstr "运行时间"
 
+msgid "d"
+msgstr "天"
+
+msgid "h"
+msgstr "小时"
+
+msgid "m"
+msgstr "分钟"
+
+msgid "MiB"
+msgstr "MiB"
+
 msgid "Load Average"
 msgstr "系统负载"
 
@@ -60,13 +76,16 @@ msgstr "内存（已用 / 总计）"
 msgid "Avail"
 msgstr "可用"
 
-msgid "Overlay Flash (Avail / Total)"
-msgstr "Overlay 闪存（可用 / 总计）"
+msgid "Overlay Flash (Used / Avail / Total)"
+msgstr "Overlay 闪存（已用 / 可用 / 总计）"
+
+msgid "Status refresh failed"
+msgstr "状态刷新失败"
 
 msgid "K2P Panel Settings"
 msgstr "K2P 面板设置"
 
-msgid "Configure custom options stored in /etc/config/k2p_panel. Saving automatically triggers /etc/init.d/k2p_panel reload."
+msgid "Configure custom options stored in /etc/config/k2p_panel. Saving & Applying automatically triggers /etc/init.d/k2p_panel reload."
 msgstr "配置保存在 /etc/config/k2p_panel，点击保存并应用后会自动触发 /etc/init.d/k2p_panel 重载。"
 
 msgid "General Settings"
@@ -81,8 +100,50 @@ msgstr "显示在状态总览看板中。"
 msgid "Status Refresh Interval (s)"
 msgstr "状态刷新间隔（秒）"
 
+msgid "Applies when reloading the Overview page."
+msgstr "重新加载状态总览页面后生效。"
+
 msgid "Log Level"
 msgstr "日志级别"
 
+msgid "Debug"
+msgstr "调试"
+
+msgid "Info"
+msgstr "信息"
+
+msgid "Warning"
+msgstr "警告"
+
+msgid "Error"
+msgstr "错误"
+
 msgid "Done"
 msgstr "操作完成"
+
+msgid "Action failed"
+msgstr "操作失败"
+
+msgid "Panel service reloaded"
+msgstr "已重载 k2p_panel 服务"
+
+msgid "Failed to reload panel service"
+msgstr "重载 k2p_panel 服务失败"
+
+msgid "Page caches dropped"
+msgstr "已释放系统页面缓存"
+
+msgid "Failed to sync filesystems"
+msgstr "同步文件系统缓存失败"
+
+msgid "Failed to open drop_caches"
+msgstr "无法打开 drop_caches 接口"
+
+msgid "Failed to drop page caches"
+msgstr "释放系统页面缓存失败"
+
+msgid "Invalid action"
+msgstr "无效的操作参数"
+
+msgid "Unknown action"
+msgstr "未知操作"
