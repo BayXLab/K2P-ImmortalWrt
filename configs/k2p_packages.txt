@@ -21,7 +21,7 @@
 -odhcp6c
 -odhcpd-ipv6only
 -openssl-util
--ubi-utils
+# Note: ubi-utils is hard-required by base-files and fstools on ImmortalWrt 24.10.7 ramips/mt7621.
 -wpad-basic-openssl
 -wpad-openssl
 

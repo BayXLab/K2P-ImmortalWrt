@@ -358,7 +358,8 @@ jobs:
               fail=1
             fi
           done
-          for bad in libopenssl libustream-openssl wpad-openssl wpad-basic-openssl luci-app-passwall chinadns-ng lua liblua luci-compat luci-lua-runtime lyaml libyaml coreutils curl ip-full libbpf1 libelf1 dns2socks ipt2socks microsocks tcping resolveip shellsync luci-app-package-manager luci-proto-ipv6 ubi-utils; do
+          # Note: shellsync (2.6 KB) is hard-required by ppp; ubi-utils is hard-required by base-files/fstools on ramips/mt7621.
+          for bad in libopenssl libustream-openssl wpad-openssl wpad-basic-openssl luci-app-passwall chinadns-ng lua liblua luci-compat luci-lua-runtime lyaml libyaml coreutils curl ip-full libbpf1 libelf1 dns2socks ipt2socks microsocks tcping resolveip luci-app-package-manager luci-proto-ipv6; do
             if grep -qE "^${bad}([0-9]|[^a-zA-Z0-9-]|$)" "$MANIFEST"; then
               echo "::error::Forbidden bloat package present in manifest: ${bad}"
               fail=1
