@@ -1,0 +1,289 @@
+name: Build Trimmed sing-box IPK (SDK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: 'ImmortalWrt SDK 版本号'
+        required: false
+        default: '24.10.7'
+      sdk_sha256:
+        description: 'SDK tar.zst SHA256（更改 sdk_version 时留空则从官方 sha256sums 读取）'
+        required: false
+        default: '2665de309600ae30e4d64f8d9142bd2ccef831b8ce42b1f66bde225c0e7995b7'
+      passwall_packages_ref:
+        description: 'openwrt-passwall-packages commit SHA 或分支'
+        required: false
+        default: 'bebbcc24c9d6b2736763d0b35f478ca294d4d52c'
+      golang_ref:
+        description: 'sbwml/packages_lang_golang commit SHA 或分支（26.x）'
+        required: false
+        default: '93c6dbd1dd25dc66ab67772cf9751a719554bfba'
+      release_tag:
+        description: '自定义 Release 标签（留空自动生成 sing-box-sdk-<ver>-<date>-<sha7>）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOLANG_REPO: https://github.com/sbwml/packages_lang_golang.git
+  PASSWALL_PKGS_REPO: https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
+  TZ: Asia/Shanghai
+
+jobs:
+  build-singbox:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    outputs:
+      pkg_version: ${{ steps.collect.outputs.pkg_version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Free up runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install SDK build dependencies
+        run: |
+          PACKAGES=(
+            build-essential bzip2 cpio curl file flex gawk gettext git
+            libncurses5-dev libncursesw5-dev libssl-dev patch pkgconf python3
+            python3-setuptools rsync squashfs-tools swig unzip wget xz-utils
+            zlib1g-dev zstd
+          )
+          for attempt in 1 2 3; do
+            if sudo apt-get update -y && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PACKAGES[@]}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to install SDK build dependencies."
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Cache ImmortalWrt SDK archive
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: sdk-dl
+          key: sdk-${{ runner.os }}-${{ inputs.sdk_version || '24.10.7' }}-${{ inputs.sdk_sha256 || 'auto' }}
+
+      - name: Download, verify, and extract ImmortalWrt SDK
+        env:
+          SDK_VERSION: ${{ inputs.sdk_version || '24.10.7' }}
+          SDK_SHA256: ${{ inputs.sdk_sha256 }}
+        run: |
+          ARCHIVE="immortalwrt-sdk-${SDK_VERSION}-ramips-mt7621_gcc-13.3.0_musl.Linux-x86_64.tar.zst"
+          BASE_URL="https://downloads.immortalwrt.org/releases/${SDK_VERSION}/targets/ramips/mt7621"
+          mkdir -p sdk-dl
+          if [ ! -f "sdk-dl/${ARCHIVE}" ]; then
+            curl -fSL --retry 3 --retry-delay 5 -o "sdk-dl/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+          fi
+          EXPECTED_SHA="$SDK_SHA256"
+          if [ -z "$EXPECTED_SHA" ]; then
+            EXPECTED_SHA="$(curl -fSL --retry 3 "${BASE_URL}/sha256sums" | awk -v f="*${ARCHIVE}" '$2 == f || $2 == substr(f, 2) { print $1; exit }')"
+          fi
+          if [ -z "$EXPECTED_SHA" ]; then
+            echo "::error::Unable to determine expected SHA256 for ${ARCHIVE}"
+            exit 1
+          fi
+          echo "${EXPECTED_SHA}  sdk-dl/${ARCHIVE}" | sha256sum -c -
+          tar --zstd -xf "sdk-dl/${ARCHIVE}"
+          SDK_DIR="$(find . -maxdepth 1 -type d -name "immortalwrt-sdk-${SDK_VERSION}-*" | head -n 1)"
+          if [ -z "$SDK_DIR" ] || [ ! -f "$SDK_DIR/rules.mk" ]; then
+            echo "::error::Extracted SDK directory not found!"
+            exit 1
+          fi
+          echo "SDK_DIR=${PWD}/${SDK_DIR#./}" >> "$GITHUB_ENV"
+
+      - name: Setup feeds and Go 26.x toolchain
+        env:
+          PW_REF: ${{ inputs.passwall_packages_ref || 'bebbcc24c9d6b2736763d0b35f478ca294d4d52c' }}
+          GO_REF: ${{ inputs.golang_ref || '93c6dbd1dd25dc66ab67772cf9751a719554bfba' }}
+        run: |
+          if [[ "$PW_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            PW_LINE="src-git passwall_packages ${PASSWALL_PKGS_REPO}^${PW_REF}"
+          else
+            PW_LINE="src-git passwall_packages ${PASSWALL_PKGS_REPO};${PW_REF}"
+          fi
+          echo "$PW_LINE" >> "$SDK_DIR/feeds.conf.default"
+          cd "$SDK_DIR"
+          ./scripts/feeds update packages passwall_packages
+          rm -rf feeds/packages/lang/golang
+          git init feeds/packages/lang/golang
+          git -C feeds/packages/lang/golang remote add origin "$GOLANG_REPO"
+          git -C feeds/packages/lang/golang fetch --depth 1 origin "$GO_REF"
+          git -C feeds/packages/lang/golang checkout --detach FETCH_HEAD
+          git -C feeds/packages/lang/golang log -1 --oneline
+          rm -rf feeds/packages/net/sing-box
+          ./scripts/feeds update -i
+          ./scripts/feeds install golang
+          ./scripts/feeds install -f -p passwall_packages sing-box
+
+      - name: Patch sing-box Makefile (trim + strip, no UPX)
+        run: |
+          SINGBOX_MK="$SDK_DIR/feeds/passwall_packages/sing-box/Makefile"
+          TRIM_SCRIPT="$PWD/scripts/singbox-trim.sh"
+          chmod +x "$TRIM_SCRIPT"
+          if [ ! -f "$SINGBOX_MK" ]; then
+            echo "::error::Missing ${SINGBOX_MK}"
+            exit 1
+          fi
+          if ! grep -q '^include .*/golang-package\.mk' "$SINGBOX_MK"; then
+            echo "::error::Missing golang-package.mk include in ${SINGBOX_MK}"
+            exit 1
+          fi
+          if ! grep -q '^\$(eval \$(call GoBinPackage,sing-box))' "$SINGBOX_MK"; then
+            echo "::error::Missing GoBinPackage marker in ${SINGBOX_MK}"
+            exit 1
+          fi
+          if ! grep -q '\$(call GoPackage/Package/Install/Bin,\$(1))' "$SINGBOX_MK"; then
+            echo "::error::Missing Install/Bin marker in ${SINGBOX_MK}"
+            exit 1
+          fi
+          if grep -q '^define Build/Prepare' "$SINGBOX_MK"; then
+            echo "::error::sing-box/Makefile already defines Build/Prepare!"
+            exit 1
+          fi
+          TRIM_ESC="${TRIM_SCRIPT//$/\$\$}"
+          TRIM_ESC="${TRIM_ESC//\'/\'\\\'\'}"
+          TRIM="$TRIM_ESC" awk '
+            !ld && /^include .*\/golang-package\.mk/ {
+              print "GO_PKG_LDFLAGS += -s -w"
+              ld=1
+            }
+            !bp && /^\$\(eval \$\(call GoBinPackage,sing-box\)\)/ {
+              print "define Build/Prepare"
+              print "\t$(call Build/Prepare/Default)"
+              print "\tbash \047" ENVIRON["TRIM"] "\047 $(PKG_BUILD_DIR)"
+              print "endef"
+              print ""
+              bp=1
+            }
+            { print }
+            !st && /\$\(call GoPackage\/Package\/Install\/Bin,\$\(1\)\)/ {
+              print "\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box"
+              print "\tls -lh $(1)/usr/bin/sing-box"
+              st=1
+            }
+            END {
+              if (!ld || !bp || !st) exit 2
+            }
+          ' "$SINGBOX_MK" > "${SINGBOX_MK}.tmp"
+          mv "${SINGBOX_MK}.tmp" "$SINGBOX_MK"
+
+      - name: Configure and compile sing-box
+        working-directory: ${{ env.SDK_DIR }}
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7621=y
+          CONFIG_PACKAGE_sing-box=m
+          CONFIG_SING_BOX_BUILD_QUIC=y
+          CONFIG_SING_BOX_BUILD_UTLS=y
+          # CONFIG_SING_BOX_BUILD_ACME is not set
+          # CONFIG_SING_BOX_BUILD_CLASH_API is not set
+          # CONFIG_SING_BOX_BUILD_DHCP is not set
+          # CONFIG_SING_BOX_BUILD_EMBEDDED_TOR is not set
+          # CONFIG_SING_BOX_BUILD_GRPC is not set
+          # CONFIG_SING_BOX_BUILD_GVISOR is not set
+          # CONFIG_SING_BOX_BUILD_TAILSCALE is not set
+          # CONFIG_SING_BOX_BUILD_V2RAY_API is not set
+          # CONFIG_SING_BOX_BUILD_WIREGUARD is not set
+          EOF
+          make defconfig
+          grep -qx 'CONFIG_PACKAGE_sing-box=m' .config
+          grep -qx 'CONFIG_SING_BOX_BUILD_QUIC=y' .config
+          grep -qx 'CONFIG_SING_BOX_BUILD_UTLS=y' .config
+          if grep -qE '^CONFIG_SING_BOX_BUILD_(ACME|CLASH_API|DHCP|EMBEDDED_TOR|GRPC|GVISOR|TAILSCALE|V2RAY_API|WIREGUARD)=[ym]$' .config; then
+            echo "::error::Unexpected sing-box build tag enabled in SDK .config"
+            exit 1
+          fi
+          make package/sing-box/compile -j"$(nproc)" || {
+            echo "::warning::Parallel sing-box compile failed; falling back to -j1 V=s"
+            make package/sing-box/compile -j1 V=s
+          }
+
+      - name: Collect sing-box IPK
+        id: collect
+        run: |
+          mkdir -p output
+          IPK="$(find "$SDK_DIR/bin/packages" -type f -name 'sing-box_*.ipk' | head -n 1)"
+          if [ -z "$IPK" ]; then
+            echo "::error::No sing-box_*.ipk produced!"
+            exit 1
+          fi
+          BASENAME="$(basename "$IPK")"
+          PKG_VER="$(printf '%s' "$BASENAME" | sed -E 's/^sing-box_([^_]+)_.*$/\1/')"
+          cp "$IPK" "output/${BASENAME}"
+          cp "$IPK" "output/sing-box-trimmed-mipsel_24kc.ipk"
+          {
+            echo "sdk_version=${{ inputs.sdk_version || '24.10.7' }}"
+            echo "passwall_packages_ref=${{ inputs.passwall_packages_ref || 'bebbcc24c9d6b2736763d0b35f478ca294d4d52c' }}"
+            echo "golang_ref=${{ inputs.golang_ref || '93c6dbd1dd25dc66ab67772cf9751a719554bfba' }}"
+            echo "package=${BASENAME}"
+            echo "version=${PKG_VER}"
+          } > output/singbox-buildinfo.txt
+          (cd output && sha256sum -- * > sha256sums)
+          ls -lh output/
+          echo "pkg_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload sing-box artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sing-box-trimmed-mipsel_24kc
+          path: output/*
+          retention-days: 30
+
+  release:
+    needs: build-singbox
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download sing-box artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sing-box-trimmed-mipsel_24kc
+          path: output
+
+      - name: Determine release tag
+        id: rel
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          PKG_VER: ${{ needs.build-singbox.outputs.pkg_version }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            SAFE_VER="$(printf '%s' "$PKG_VER" | tr -c 'A-Za-z0-9._-' '-')"
+            TAG="sing-box-sdk-${SAFE_VER}-$(date -u +%Y%m%d)-${GITHUB_SHA:0:7}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish sing-box IPK Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ steps.rel.outputs.tag }}
+          name: sing-box trimmed mipsel_24kc (${{ needs.build-singbox.outputs.pkg_version }})
+          body: |
+            ### 预编译精简版 `sing-box` IPK（供 ImageBuilder 复用）
+            - **目标**：`ramips/mt7621` (`mipsel_24kc`, ImmortalWrt SDK `${{ inputs.sdk_version || '24.10.7' }}`)
+            - **版本**：`${{ needs.build-singbox.outputs.pkg_version }}`（`with_quic,with_utls`，strip 调试符号，无 UPX）
+            - **Go 工具链**：`sbwml/packages_lang_golang@${{ inputs.golang_ref || '93c6dbd1dd25dc66ab67772cf9751a719554bfba' }}`
+            - **PassWall Packages**：`${{ inputs.passwall_packages_ref || 'bebbcc24c9d6b2736763d0b35f478ca294d4d52c' }}`
+            - `sing-box-trimmed-mipsel_24kc.ipk` 为固定文件名，可直接被 `build-k2p.yml` 自动拉取。
+          files: output/*

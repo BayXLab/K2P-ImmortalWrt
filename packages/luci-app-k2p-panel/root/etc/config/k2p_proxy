@@ -1,0 +1,8 @@
+config global 'global'
+	option enabled '0'
+	option node ''
+	option proxy_mode 'gfw'
+	option direct_dns '223.5.5.5'
+	option remote_dns '1.1.1.1'
+	option udp_enabled '1'
+	option bypass_lan '1'

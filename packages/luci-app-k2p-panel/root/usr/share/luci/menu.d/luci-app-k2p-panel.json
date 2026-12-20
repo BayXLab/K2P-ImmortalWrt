@@ -18,6 +18,17 @@
 			"path": "k2p_panel/overview"
 		}
 	},
+	"admin/services/k2p_panel/proxy": {
+		"title": "Transparent Proxy",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "k2p_panel/proxy"
+		},
+		"depends": {
+			"uci": { "k2p_proxy": true }
+		}
+	},
 	"admin/services/k2p_panel/settings": {
 		"title": "Settings",
 		"order": 20,

@@ -1,12 +1,20 @@
-name: Build Phicomm K2P A1 ImmortalWrt
+name: Build Phicomm K2P A1 ImmortalWrt (ImageBuilder)
 
 on:
   workflow_dispatch:
     inputs:
-      branch:
-        description: 'ImmortalWrt 分支 / 标签 / commit SHA（留空使用固定 SHA）'
+      singbox_release_tag:
+        description: '预编译 sing-box Release 标签（留空自动选用最新 sing-box-sdk-*）'
         required: false
-        default: '24a662bd8309844ccf51aba419de4978f4de3876'
+        default: ''
+      singbox_ipk_url:
+        description: '直接指定 sing-box_*.ipk HTTPS 下载地址（可选，优先于 Release 标签）'
+        required: false
+        default: ''
+      singbox_ipk_sha256:
+        description: 'singbox_ipk_url 对应的预期 SHA256（可选）'
+        required: false
+        default: ''
       release_tag:
         description: '是否自动创建 GitHub Release 发布固件'
         type: boolean
@@ -19,12 +27,10 @@ on:
       - 'v*'
       - 'k2p-*'
     paths:
-      - 'configs/**'
-      - 'feeds/**'
+      - 'configs/k2p_packages.txt'
       - 'files/**'
       - 'packages/**'
-      - 'patches/*.patch'
-      - 'scripts/**'
+      - 'scripts/check-size.sh'
       - '.github/workflows/build-k2p.yml'
 
 permissions:
@@ -35,20 +41,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
-  IMMORTALWRT_REPO: https://github.com/immortalwrt/immortalwrt.git
-  IMMORTALWRT_REF: ${{ inputs.branch || '24a662bd8309844ccf51aba419de4978f4de3876' }} # openwrt-24.10
-  GOLANG_REPO: https://github.com/sbwml/packages_lang_golang.git
-  GOLANG_REF: '93c6dbd1dd25dc66ab67772cf9751a719554bfba' # 26.x
-  CONFIG_FILE: configs/k2p_a1_lite.config
+  IB_VERSION: '24.10.7'
+  IB_ARCHIVE: 'immortalwrt-imagebuilder-24.10.7-ramips-mt7621.Linux-x86_64.tar.zst'
+  IB_SHA256: '5a718b13ff008ef29edbd1c3d8f228389e8edd26de6a9a9b0deb3b233592126b'
+  LUCI_PO2LMO_SHA: 'cc142cd196d425d9f14f9c18f072913730b642ce'
+  PACKAGE_LIST: configs/k2p_packages.txt
   TZ: Asia/Shanghai
 
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 150
-    outputs:
-      artifact_name: ${{ steps.meta.outputs.artifact_name }}
-      safe_ref: ${{ steps.meta.outputs.safe_ref }}
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -56,171 +59,330 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare build metadata
-        id: meta
-        run: |
-          SAFE_REF="$(printf '%s' "$IMMORTALWRT_REF" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')"
-          SAFE_REF="${SAFE_REF:0:24}"
-          if [ -z "$SAFE_REF" ]; then
-            SAFE_REF="default"
-          fi
-          echo "safe_ref=${SAFE_REF}" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=k2p-a1-immortalwrt-${SAFE_REF}" >> "$GITHUB_OUTPUT"
-
-      - name: Free up runner disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h
-
-      - name: Install build dependencies
+      - name: Install ImageBuilder & po2lmo dependencies
         run: |
           PACKAGES=(
-            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential
-            bzip2 cmake cpio curl device-tree-compiler fastjar file flex gawk gettext
-            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386
-            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev
-            libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev
-            libssl-dev libtool ninja-build p7zip p7zip-full patch pkgconf python3
-            python3-pyelftools python3-setuptools rsync squashfs-tools swig texinfo
-            time uglifyjs unzip wget xmlto xxd zlib1g-dev
+            build-essential curl file gawk gettext git libncurses5-dev
+            patch python3 rsync squashfs-tools tar unzip wget zstd
           )
           for attempt in 1 2 3; do
             if sudo apt-get update -y && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${PACKAGES[@]}"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
-              echo "ERROR: Failed to install build dependencies after 3 attempts." >&2
+              echo "::error::Failed to install ImageBuilder dependencies."
               exit 1
             fi
-            echo "Retrying apt-get install (attempt $((attempt + 1))/3)..."
-            sleep 10
+            sleep 5
           done
 
-      - name: Fetch ImmortalWrt source
-        run: |
-          git init immortalwrt
-          git -C immortalwrt remote add origin "$IMMORTALWRT_REPO"
-          git -C immortalwrt fetch --depth 1 origin "$IMMORTALWRT_REF"
-          git -C immortalwrt checkout --detach FETCH_HEAD
-          git -C immortalwrt log -1 --oneline
-
-      - name: Update and install feeds
-        run: |
-          chmod +x scripts/*.sh
-          ./scripts/diy-part1.sh "$PWD/immortalwrt"
-          cd immortalwrt
-          ./scripts/feeds update -a
-          # 升级 Go 工具链至固定 26.x commit（sing-box 1.14+ 必需）
-          rm -rf feeds/packages/lang/golang
-          git init feeds/packages/lang/golang
-          git -C feeds/packages/lang/golang remote add origin "$GOLANG_REPO"
-          git -C feeds/packages/lang/golang fetch --depth 1 origin "$GOLANG_REF"
-          git -C feeds/packages/lang/golang checkout --detach FETCH_HEAD
-          git -C feeds/packages/lang/golang log -1 --oneline
-          # 优先使用 passwall_packages 中的最新 sing-box (1.14.x，支持 AnyTLS) 与 PassWall
-          rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
-          ./scripts/feeds update -i
-          ./scripts/feeds install -a
-          ./scripts/feeds install -a -f -p passwall_packages
-          ./scripts/feeds install -a -f -p passwall_luci
-          cd ..
-          ./scripts/diy-part2.sh "$PWD/immortalwrt"
-
-      - name: Load K2P A1 config and verify resolved symbols
-        working-directory: immortalwrt
-        run: |
-          cp "../$CONFIG_FILE" .config
-          make defconfig
-          ./scripts/diffconfig.sh > diffconfig
-          fail=0
-          assert_enabled() {
-            local sym="$1"
-            if ! grep -qx "${sym}=y" .config; then
-              echo "::error::Expected ${sym}=y in resolved .config"
-              fail=1
-            fi
-          }
-          assert_not_enabled() {
-            local sym="$1"
-            if grep -qE "^${sym}=[ym]$" .config; then
-              echo "::error::Expected ${sym} to be unset in resolved .config"
-              fail=1
-            fi
-          }
-          if ! grep -qx "CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256" .config; then
-            echo "::error::Expected CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256 in resolved .config"
-            fail=1
-          fi
-          assert_not_enabled "CONFIG_PACKAGE_libopenssl"
-          assert_enabled "CONFIG_PACKAGE_sing-box"
-          assert_enabled "CONFIG_PACKAGE_luci-app-passwall"
-          assert_enabled "CONFIG_PACKAGE_luci-app-k2p-panel"
-          assert_enabled "CONFIG_LUCI_LANG_zh_Hans"
-          assert_enabled "CONFIG_PACKAGE_luci-i18n-k2p-panel-zh-cn"
-          assert_enabled "CONFIG_SING_BOX_BUILD_QUIC"
-          assert_enabled "CONFIG_SING_BOX_BUILD_UTLS"
-          assert_not_enabled "CONFIG_SING_BOX_BUILD_ACME"
-          assert_not_enabled "CONFIG_SING_BOX_BUILD_GVISOR"
-          if [ "$fail" -ne 0 ]; then
-            echo "Resolved diffconfig:"
-            cat diffconfig
-            exit 1
-          fi
-          {
-            echo "### Resolved diffconfig"
-            echo '```ini'
-            cat diffconfig
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Cache package downloads (dl/)
+      - name: Cache ImageBuilder archive and po2lmo
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: immortalwrt/dl
-          key: dl-${{ runner.os }}-${{ env.IMMORTALWRT_REF }}-${{ env.GOLANG_REF }}-${{ hashFiles('configs/k2p_a1_lite.config', 'feeds/feeds.conf.append') }}
-          restore-keys: |
-            dl-${{ runner.os }}-${{ env.IMMORTALWRT_REF }}-
-            dl-${{ runner.os }}-
+          path: |
+            ib-dl
+            tools/po2lmo
+          key: ib-${{ runner.os }}-${{ env.IB_SHA256 }}-${{ env.LUCI_PO2LMO_SHA }}
 
-      - name: Download package sources
-        working-directory: immortalwrt
+      - name: Download, verify, and extract ImmortalWrt ImageBuilder
         run: |
-          make download -j8
-          SMALL_FILES="$(find dl -type f -size -1024c 2>/dev/null || true)"
-          if [ -n "$SMALL_FILES" ]; then
-            echo "Removing suspicious (<1024 B) downloads and retrying:"
-            echo "$SMALL_FILES"
-            echo "$SMALL_FILES" | xargs -r ls -l
-            echo "$SMALL_FILES" | xargs -r rm -f
-            make download -j1 V=s
+          mkdir -p ib-dl
+          BASE_URL="https://downloads.immortalwrt.org/releases/${IB_VERSION}/targets/ramips/mt7621"
+          if [ ! -f "ib-dl/${IB_ARCHIVE}" ]; then
+            curl -fSL --retry 3 --retry-delay 5 -o "ib-dl/${IB_ARCHIVE}" "${BASE_URL}/${IB_ARCHIVE}"
+          fi
+          echo "${IB_SHA256}  ib-dl/${IB_ARCHIVE}" | sha256sum -c -
+          tar --zstd -xf "ib-dl/${IB_ARCHIVE}"
+          IB_DIR="$(find . -maxdepth 1 -type d -name "immortalwrt-imagebuilder-${IB_VERSION}-*" | head -n 1)"
+          if [ -z "$IB_DIR" ] || [ ! -f "$IB_DIR/Makefile" ]; then
+            echo "::error::Extracted ImageBuilder directory not found!"
+            exit 1
+          fi
+          echo "IB_DIR=${PWD}/${IB_DIR#./}" >> "$GITHUB_ENV"
+
+      - name: Build pinned po2lmo from ImmortalWrt 24.10.7 LuCI
+        run: |
+          mkdir -p tools
+          if [ ! -x tools/po2lmo ]; then
+            SRC="https://raw.githubusercontent.com/immortalwrt/luci/${LUCI_PO2LMO_SHA}/modules/luci-base/src"
+            mkdir -p tools/po2lmo-src/lib tools/po2lmo-src/contrib
+            for f in Makefile po2lmo.c lib/lmo.c lib/lmo.h lib/plural_formula.y contrib/lemon.c contrib/lempar.c; do
+              curl -fSL --retry 3 -o "tools/po2lmo-src/${f}" "${SRC}/${f}"
+            done
+            make -C tools/po2lmo-src po2lmo
+            cp tools/po2lmo-src/po2lmo tools/po2lmo
+            chmod 0755 tools/po2lmo
+            rm -rf tools/po2lmo-src
           fi
 
-      - name: Compile firmware
-        working-directory: immortalwrt
+      - name: Fetch trimmed sing-box IPK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINGBOX_TAG: ${{ inputs.singbox_release_tag }}
+          SINGBOX_URL: ${{ inputs.singbox_ipk_url }}
+          SINGBOX_SHA256: ${{ inputs.singbox_ipk_sha256 }}
         run: |
-          echo "Compiling with $(nproc) threads..."
-          if ! make -j"$(nproc)"; then
-            echo "::warning::Parallel build failed; falling back to make -j1 V=s"
-            make -j1 V=s
+          mkdir -p ib-pkgs
+          if [ -n "$SINGBOX_URL" ]; then
+            case "$SINGBOX_URL" in
+              https://*) ;;
+              *) echo "::error::singbox_ipk_url must start with https://"; exit 1 ;;
+            esac
+            curl -fSL --retry 3 --retry-delay 5 -o ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk "$SINGBOX_URL"
+            if [ -n "$SINGBOX_SHA256" ]; then
+              echo "${SINGBOX_SHA256}  ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk" | sha256sum -c -
+            fi
+          else
+            TAG="$SINGBOX_TAG"
+            if [ -z "$TAG" ]; then
+              TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName --jq '[.[] | select(.tagName | startswith("sing-box-sdk-"))][0].tagName // empty')"
+            fi
+            if [ -z "$TAG" ]; then
+              echo "::error::No sing-box-sdk-* release found. Run workflow 'Build Trimmed sing-box IPK (SDK)' first, or supply singbox_ipk_url."
+              exit 1
+            fi
+            echo "Downloading sing-box-trimmed-mipsel_24kc.ipk from release: ${TAG}"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'sing-box-trimmed-mipsel_24kc.ipk' --dir ib-pkgs
+            if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'sha256sums' --dir ib-pkgs; then
+              echo "::error::Missing sha256sums asset in release ${TAG}; refusing unverified sing-box IPK."
+              exit 1
+            fi
+            (cd ib-pkgs && grep 'sing-box-trimmed-mipsel_24kc.ipk$' sha256sums | sha256sum -c -)
+            rm -f ib-pkgs/sha256sums
           fi
+          ls -lh ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk
 
-      - name: Check 16MB flash size limit
+      - name: Build pure-all luci-app-k2p-panel IPK (with zh-cn .lmo)
         run: |
-          ./scripts/check-size.sh immortalwrt/bin/targets/ramips/mt7621
+          python3 - <<'PY'
+          import os, re, shutil, subprocess, tarfile, io, stat, pathlib
+
+          repo = pathlib.Path.cwd()
+          pkg_dir = repo / 'packages' / 'luci-app-k2p-panel'
+          mk = (pkg_dir / 'Makefile').read_text(encoding='utf-8')
+          # Join backslash continuations for variable parsing
+          joined = re.sub(r'\\\r?\n[ \t]*', ' ', mk)
+
+          def get_var(name):
+              m = re.search(rf'^{name}:=(.+)$', joined, re.M)
+              if not m:
+                  raise SystemExit(f'Missing {name} in Makefile')
+              return m.group(1).strip()
+
+          pkg_name = get_var('PKG_NAME')
+          pkg_ver = get_var('PKG_VERSION')
+          pkg_rel = get_var('PKG_RELEASE')
+          title = get_var('LUCI_TITLE')
+          raw_deps = get_var('LUCI_DEPENDS').split()
+          deps = ['libc'] + [d.lstrip('+') for d in raw_deps if d.strip()]
+          arch = get_var('LUCI_PKGARCH')
+
+          conffiles = []
+          cm = re.search(r'define Package/\$\(PKG_NAME\)/conffiles\r?\n(.*?)\r?\nendef', mk, re.S)
+          if cm:
+              conffiles = [ln.strip() for ln in cm.group(1).splitlines() if ln.strip()]
+
+          stage = repo / 'ipk-stage'
+          if stage.exists():
+              shutil.rmtree(stage)
+          data_dir = stage / 'data'
+          ctrl_dir = stage / 'control'
+          data_dir.mkdir(parents=True)
+          ctrl_dir.mkdir(parents=True)
+
+          # Copy root/ and htdocs/ -> www/
+          if (pkg_dir / 'root').is_dir():
+              shutil.copytree(pkg_dir / 'root', data_dir, dirs_exist_ok=True)
+          if (pkg_dir / 'htdocs').is_dir():
+              (data_dir / 'www').mkdir(parents=True, exist_ok=True)
+              shutil.copytree(pkg_dir / 'htdocs', data_dir / 'www', dirs_exist_ok=True)
+
+          # Compile Chinese translation .po -> .lmo (using pinned ImmortalWrt 24.10.7 po2lmo)
+          po_file = pkg_dir / 'po' / 'zh_Hans' / 'k2p_panel.po'
+          if po_file.is_file():
+              lmo_dir = data_dir / 'usr' / 'lib' / 'lua' / 'luci' / 'i18n'
+              lmo_dir.mkdir(parents=True, exist_ok=True)
+              lmo_out = lmo_dir / 'k2p_panel.zh-cn.lmo'
+              subprocess.run([str(repo / 'tools' / 'po2lmo'), str(po_file), str(lmo_out)], check=True)
+              print(f'Compiled {lmo_out.name}: {lmo_out.stat().st_size} bytes')
+
+          # Normalize script modes & strip CRLF on text files
+          installed_size = 0
+          for p in sorted(data_dir.rglob('*')):
+              if p.is_file():
+                  rel = p.relative_to(data_dir).as_posix()
+                  if rel.startswith(('etc/init.d/', 'usr/share/k2p_proxy/', 'usr/bin/', 'usr/libexec/rpcd/')) and (
+                      rel.endswith('.uc') or rel.startswith(('etc/init.d/', 'usr/bin/', 'usr/libexec/rpcd/'))
+                  ):
+                      p.write_bytes(p.read_bytes().replace(b'\r\n', b'\n'))
+                      os.chmod(p, 0o755)
+                  else:
+                      if p.suffix in ('.js', '.json', '.uc', '.txt', '') and not rel.endswith('.lmo'):
+                          try:
+                              b = p.read_bytes()
+                              if b'\x00' not in b:
+                                  p.write_bytes(b.replace(b'\r\n', b'\n'))
+                          except OSError:
+                              pass
+                      os.chmod(p, 0o644)
+                  installed_size += p.stat().st_size
+
+          # Build control metadata
+          control_txt = (
+              f'Package: {pkg_name}\n'
+              f'Version: {pkg_ver}-r{pkg_rel}\n'
+              f'Depends: {", ".join(deps)}\n'
+              f'Section: luci\n'
+              f'Architecture: {arch}\n'
+              f'Installed-Size: {installed_size}\n'
+              f'Description:  {title}\n'
+          )
+          (ctrl_dir / 'control').write_text(control_txt, encoding='utf-8', newline='\n')
+          if conffiles:
+              (ctrl_dir / 'conffiles').write_text('\n'.join(conffiles) + '\n', encoding='utf-8', newline='\n')
+
+          # postinst: enable init.d services (START= and STOP=) safely both offline (IPKG_INSTROOT) and live
+          postinst_lines = ['#!/bin/sh']
+          init_dir = data_dir / 'etc' / 'init.d'
+          if init_dir.is_dir():
+              for svc in sorted(init_dir.iterdir()):
+                  if svc.is_file():
+                      svc_txt = svc.read_text(encoding='utf-8')
+                      m_start = re.search(r'^START=(\d+)', svc_txt, re.M)
+                      m_stop = re.search(r'^STOP=(\d+)', svc_txt, re.M)
+                      if m_start:
+                          prio = m_start.group(1)
+                          postinst_lines.append(
+                              f'mkdir -p "${{IPKG_INSTROOT:-}}/etc/rc.d" && '
+                              f'ln -sf "../init.d/{svc.name}" "${{IPKG_INSTROOT:-}}/etc/rc.d/S{prio}{svc.name}"'
+                          )
+                      if m_stop:
+                          stop_prio = m_stop.group(1)
+                          postinst_lines.append(
+                              f'mkdir -p "${{IPKG_INSTROOT:-}}/etc/rc.d" && '
+                              f'ln -sf "../init.d/{svc.name}" "${{IPKG_INSTROOT:-}}/etc/rc.d/K{stop_prio}{svc.name}"'
+                          )
+          postinst_lines += [
+              'if [ -z "${IPKG_INSTROOT:-}" ]; then',
+              '    rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache',
+              'fi',
+              'exit 0',
+          ]
+          postinst = ctrl_dir / 'postinst'
+          postinst.write_text('\n'.join(postinst_lines) + '\n', encoding='utf-8', newline='\n')
+          os.chmod(postinst, 0o755)
+
+          def make_targz(src_dir, out_path):
+              with tarfile.open(out_path, 'w:gz', format=tarfile.GNU_FORMAT) as tf:
+                  for item in sorted([src_dir] + list(src_dir.rglob('*'))):
+                      arc = './' if item == src_dir else './' + item.relative_to(src_dir).as_posix()
+                      ti = tf.gettarinfo(str(item), arcname=arc)
+                      ti.uid = 0
+                      ti.gid = 0
+                      ti.uname = 'root'
+                      ti.gname = 'root'
+                      if item.is_file():
+                          with open(item, 'rb') as f:
+                              tf.addfile(ti, f)
+                      else:
+                          tf.addfile(ti)
+
+          make_targz(ctrl_dir, stage / 'control.tar.gz')
+          make_targz(data_dir, stage / 'data.tar.gz')
+          (stage / 'debian-binary').write_bytes(b'2.0\n')
+
+          ipk_name = f'{pkg_name}_{pkg_ver}-r{pkg_rel}_{arch}.ipk'
+          out_ipk = repo / 'ib-pkgs' / ipk_name
+          with tarfile.open(out_ipk, 'w:gz', format=tarfile.GNU_FORMAT) as tf:
+              for fn in ('debian-binary', 'control.tar.gz', 'data.tar.gz'):
+                  fpath = stage / fn
+                  ti = tf.gettarinfo(str(fpath), arcname=f'./{fn}')
+                  ti.uid = 0
+                  ti.gid = 0
+                  ti.uname = 'root'
+                  ti.gname = 'root'
+                  with open(fpath, 'rb') as f:
+                      tf.addfile(ti, f)
+          shutil.rmtree(stage)
+          print(f'Built {out_ipk} ({out_ipk.stat().st_size} bytes), deps={deps}')
+          PY
+          ls -lh ib-pkgs/
+
+      - name: Assemble K2P A1 firmware with ImageBuilder
+        run: |
+          cp ib-pkgs/*.ipk "$IB_DIR/packages/"
+          rm -rf staging_files
+          cp -a files staging_files
+          if [ -d staging_files/etc/uci-defaults ]; then
+            find staging_files/etc/uci-defaults -type f -exec sed -i 's/\r$//' {} + -exec chmod 0755 {} +
+          fi
+          if grep -q '^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=' "$IB_DIR/.config"; then
+            sed -i 's/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=.*/CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256/' "$IB_DIR/.config"
+          else
+            echo 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256' >> "$IB_DIR/.config"
+          fi
+          PKGS="$(awk '!/^[[:space:]]*(#|$)/{print $1}' "$PACKAGE_LIST" | tr '\n' ' ')"
+          echo "ImageBuilder PACKAGES=${PKGS}"
+          make -C "$IB_DIR" image PROFILE="phicomm_k2p" PACKAGES="$PKGS" FILES="$PWD/staging_files"
+
+      - name: Verify SquashFS block size, manifest, and 16MB flash limit
+        run: |
+          BIN_DIR="$IB_DIR/bin/targets/ramips/mt7621"
+          chmod +x scripts/check-size.sh
+          ./scripts/check-size.sh "$BIN_DIR"
+          python3 - "$BIN_DIR" <<'PY'
+          import pathlib, struct, sys
+          bin_dir = pathlib.Path(sys.argv[1])
+          imgs = sorted(bin_dir.glob('*phicomm_k2p*squashfs-sysupgrade.bin'))
+          if len(imgs) != 1:
+              raise SystemExit(f'Expected 1 sysupgrade.bin, found {imgs}')
+          data = imgs[0].read_bytes()
+          sq = data.find(b'hsqs')
+          if sq < 0:
+              raise SystemExit('SquashFS magic not found!')
+          blk_sz = struct.unpack_from('<I', data, sq + 12)[0]
+          print(f'Verified SquashFS block size: {blk_sz // 1024} KiB')
+          if blk_sz != 256 * 1024:
+              raise SystemExit(f'Expected 256 KiB SquashFS block size, got {blk_sz}!')
+          PY
+          MANIFEST="$(find "$BIN_DIR" -maxdepth 1 -type f -name '*phicomm_k2p*.manifest' | head -n 1)"
+          if [ -z "$MANIFEST" ]; then
+            echo "::error::phicomm_k2p manifest not found!"
+            exit 1
+          fi
+          fail=0
+          for req in sing-box luci-app-k2p-panel luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn dnsmasq-full ip-tiny kmod-nft-tproxy kmod-nft-socket rpcd-mod-ucode ucode-mod-fs ucode-mod-uci uclient-fetch ca-bundle wpad-basic-mbedtls libustream-mbedtls px5g-mbedtls; do
+            if ! grep -qE "^${req}([0-9]|[^a-zA-Z0-9-]|$)" "$MANIFEST"; then
+              echo "::error::Required package missing from manifest: ${req}"
+              fail=1
+            fi
+          done
+          for bad in libopenssl libustream-openssl wpad-openssl wpad-basic-openssl luci-app-passwall chinadns-ng lua liblua luci-compat luci-lua-runtime lyaml libyaml coreutils curl ip-full libbpf1 libelf1 dns2socks ipt2socks microsocks tcping resolveip shellsync luci-app-package-manager luci-proto-ipv6 ubi-utils; do
+            if grep -qE "^${bad}([0-9]|[^a-zA-Z0-9-]|$)" "$MANIFEST"; then
+              echo "::error::Forbidden bloat package present in manifest: ${bad}"
+              fail=1
+            fi
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "=== Full manifest ==="
+            cat "$MANIFEST"
+            exit 1
+          fi
+          PKG_COUNT="$(wc -l < "$MANIFEST")"
+          echo "Manifest verified clean: ${PKG_COUNT} packages (zero PassWall / Lua / OpenSSL / IPv6 bloat)."
+          {
+            echo "### ImageBuilder Build Summary"
+            echo "- ImmortalWrt: \`${IB_VERSION}\` (\`phicomm_k2p\`, 256 KiB SquashFS XZ, no UPX)"
+            echo "- Total packages in manifest: **${PKG_COUNT}**"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect output artifacts
         run: |
+          BIN_DIR="$IB_DIR/bin/targets/ramips/mt7621"
           mkdir -p output
-          cp immortalwrt/bin/targets/ramips/mt7621/*phicomm_k2p* output/
-          cp immortalwrt/diffconfig output/diffconfig
-          if [ -f immortalwrt/bin/targets/ramips/mt7621/config.buildinfo ]; then
-            cp immortalwrt/bin/targets/ramips/mt7621/config.buildinfo output/config.buildinfo
-          fi
-          find immortalwrt/bin/packages -type f -name '*k2p-panel*.ipk' -exec cp {} output/ \;
-          if [ -z "$(find output -maxdepth 1 -type f -name '*k2p-panel*.ipk')" ]; then
-            echo "::error::Expected at least one *k2p-panel*.ipk in output/"
-            exit 1
-          fi
+          cp "$BIN_DIR"/*phicomm_k2p* output/
+          cp ib-pkgs/*.ipk output/
+          cp "$PACKAGE_LIST" output/k2p_packages.txt
           rm -f output/sha256sums
           (cd output && sha256sum -- * > sha256sums)
           ls -lh output/
@@ -228,14 +390,14 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ steps.meta.outputs.artifact_name }}
+          name: k2p-a1-immortalwrt-${{ env.IB_VERSION }}
           path: output/*
           retention-days: 14
 
   release:
     needs: build
     runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     if: ${{ startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.release_tag) }}
     permissions:
       contents: write
@@ -244,7 +406,7 @@ jobs:
       - name: Download firmware artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: ${{ needs.build.outputs.artifact_name }}
+          name: k2p-a1-immortalwrt-${{ env.IB_VERSION }}
           path: output
 
       - name: Determine release tag
@@ -261,13 +423,13 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.rel.outputs.tag }}
-          name: K2P A1 ImmortalWrt (${{ needs.build.outputs.safe_ref }} ${{ steps.rel.outputs.tag }})
+          name: K2P A1 ImmortalWrt ${{ env.IB_VERSION }} (${{ steps.rel.outputs.tag }})
           body: |
-            ### 斐讯 K2P A1 定制软路由固件
-            - **底座**：ImmortalWrt `${{ env.IMMORTALWRT_REF }}` (`ramips/mt7621`, `phicomm_k2p`, `256KB` SquashFS XZ, 无 UPX, 全量 mbedTLS)
-            - **代理核心**：PassWall + 单内核 `sing-box` 1.14.x（Go `26.x`，支持 **AnyTLS / Hysteria2 / VLESS / Trojan / VMess / Shadowsocks**，nftables 透明代理）
-            - **自定义插件**：`luci-app-k2p-panel`（二次开发控制面板模板，原生 `ucode` RPCD 后端）
+            ### 斐讯 K2P A1 定制软路由固件（Option 1: ImageBuilder + 原生 ucode 透明代理）
+            - **底座**：ImmortalWrt `${{ env.IB_VERSION }}` (`ramips/mt7621`, `phicomm_k2p`, **256 KiB** SquashFS XZ, **无 UPX**, 全量 mbedTLS)
+            - **透明代理**：原生 **`ucode` + `sing-box` 1.14.x + `dnsmasq-full` (`nftset`) + `nftables`**（完全移除 PassWall / Lua 5.1 / `chinadns-ng` / `curl` / `coreutils` / `ip-full`），支持 **AnyTLS / Hysteria2 / VLESS / Trojan / VMess / Shadowsocks** 与 Clash YAML 导入。
+            - **自定义面板**：`luci-app-k2p-panel` v2.0.0（原生 `ucode` RPCD 后端 + 代理控制面板 + 内置简体中文 `.lmo`）
             - **默认管理后台**：`http://192.168.6.1` 或 `https://192.168.6.1`（自签名证书；账号 `root`，首次**无密码**，请登录后立即设置）
             - **无线默认状态**：首次开机默认**关闭全部无线射频**（`disabled='1'`），请先用网线连接 LAN 口设置 `root` 密码与 Wi-Fi 加密后再开启。
-            - **Breed 刷机警告**：在 Breed 固件更新页选择 `*phicomm_k2p-squashfs-sysupgrade.bin`，**闪存布局务必选择 `斐讯（0xA0000）`**（分区 `0xf60000` = `16,121,856` bytes），切勿选错布局！
+            - **Breed 刷机警告**：选择 `*phicomm_k2p-squashfs-sysupgrade.bin`，**闪存布局务必选择 `斐讯（0xA0000）`**（分区 `0xf60000` = `16,121,856` bytes），切勿选错布局！
           files: output/*

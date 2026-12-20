@@ -1,16 +1,16 @@
 {
 	"luci-app-k2p-panel": {
-		"description": "Grant access to K2P Control Panel LuCI app",
+		"description": "Grant access to K2P Control Panel and Transparent Proxy LuCI app",
 		"read": {
-			"uci": [ "k2p_panel" ],
+			"uci": [ "k2p_panel", "k2p_proxy" ],
 			"ubus": {
 				"luci.k2p_panel": [ "status" ]
 			}
 		},
 		"write": {
-			"uci": [ "k2p_panel" ],
+			"uci": [ "k2p_panel", "k2p_proxy" ],
 			"ubus": {
-				"luci.k2p_panel": [ "run_action" ]
+				"luci.k2p_panel": [ "run_action", "import_clash", "import_url" ]
 			}
 		}
 	}

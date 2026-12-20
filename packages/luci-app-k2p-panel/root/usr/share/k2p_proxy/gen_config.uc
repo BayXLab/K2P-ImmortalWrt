@@ -1,0 +1,592 @@
+#!/usr/bin/ucode
+// Generates sing-box 1.14.x JSON config, atomic nftables rules, and dnsmasq nftset config
+// from UCI /etc/config/k2p_proxy with zero external runtime dependencies beyond fs/uci.
+'use strict';
+
+import * as fs from 'fs';
+import { cursor } from 'uci';
+
+const OUT_DIR = '/var/etc/k2p_proxy';
+const CUSTOM_DOMAINS_FILE = '/etc/k2p_proxy/proxy_domains.txt';
+const PROXY_PORT = 1041;
+const DNS_PORT = 15353;
+const ROUTING_MARK = 255;
+
+const DEFAULT_PROXY_DOMAINS = [
+	'google.com', 'googleapis.com', 'gstatic.com', 'googlevideo.com',
+	'googleusercontent.com', 'ggpht.com', 'youtube.com', 'ytimg.com',
+	'youtu.be', 'gmail.com', 'github.com', 'githubusercontent.com',
+	'githubassets.com', 'ghcr.io', 'openai.com', 'chatgpt.com',
+	'oaistatic.com', 'oaiusercontent.com', 'anthropic.com', 'claude.ai',
+	'x.com', 'twitter.com', 'twimg.com', 't.co',
+	'telegram.org', 't.me', 'tdesktop.com', 'facebook.com',
+	'fbcdn.net', 'instagram.com', 'cdninstagram.com', 'whatsapp.com',
+	'reddit.com', 'redd.it', 'wikipedia.org', 'wikimedia.org',
+	'netflix.com', 'nflxvideo.net', 'spotify.com', 'discord.com',
+	'discordapp.com', 'discordapp.net', 'cloudflare.com', 'docker.io',
+	'huggingface.co', 'npmjs.org', 'pypi.org', 'medium.com',
+	'twitch.tv', 'v2ex.com', 'amazonaws.com'
+];
+
+const SUPPORTED_PROTOCOLS = {
+	anytls: true,
+	hysteria2: true,
+	vless: true,
+	trojan: true,
+	vmess: true,
+	shadowsocks: true
+};
+
+function fail(msg) {
+	warn(sprintf('gen_config: %s\n', msg));
+	exit(1);
+}
+
+function is_ipv4(s) {
+	if (type(s) != 'string')
+		return false;
+	let m = match(s, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$/);
+	if (!m)
+		return false;
+	for (let i = 1; i <= 4; i++) {
+		let n = int(m[i]);
+		if (n < 0 || n > 255)
+			return false;
+	}
+	return true;
+}
+
+function is_valid_domain(d) {
+	if (type(d) != 'string' || length(d) == 0 || length(d) > 253)
+		return false;
+	if (index(d, '.') < 0)
+		return false;
+	return match(d, /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/) != null &&
+		index(d, '..') < 0;
+}
+
+function is_valid_host(s) {
+	if (type(s) != 'string' || length(s) == 0 || length(s) > 253)
+		return false;
+	return is_ipv4(s) || is_valid_domain(lc(s));
+}
+
+function parse_port(val) {
+	let s = trim('' + (val ?? ''));
+	if (!match(s, /^[0-9]+$/))
+		return 0;
+	let p = int(s);
+	return (p >= 1 && p <= 65535) ? p : 0;
+}
+
+function str_val(v, fallback) {
+	if (v == null)
+		return fallback ?? '';
+	return trim('' + v);
+}
+
+function load_proxy_domains() {
+	let seen = {};
+	let out = [];
+	let raw = fs.readfile(CUSTOM_DOMAINS_FILE);
+	let src = (raw != null && length(trim(raw)) > 0)
+		? split(raw, '\n')
+		: DEFAULT_PROXY_DOMAINS;
+
+	for (let line in src) {
+		let d = lc(trim(replace(line, /\r$/, '')));
+		if (d == '' || substr(d, 0, 1) == '#')
+			continue;
+		if (substr(d, 0, 2) == '*.')
+			d = substr(d, 2);
+		else if (substr(d, 0, 1) == '.')
+			d = substr(d, 1);
+		if (is_valid_domain(d) && !seen[d]) {
+			seen[d] = true;
+			push(out, d);
+		}
+	}
+
+	if (length(out) == 0)
+		fail('proxy domain list is empty');
+	return out;
+}
+
+function build_tls(node, force_enabled, allow_utls) {
+	let enabled = force_enabled || (str_val(node.tls, '0') == '1');
+	if (!enabled)
+		return null;
+
+	let tls = { enabled: true };
+	let sni = str_val(node.sni, '');
+	if (sni != '')
+		tls.server_name = sni;
+	else if (!is_ipv4(node.server))
+		tls.server_name = node.server;
+
+	if (str_val(node.insecure, '0') == '1')
+		tls.insecure = true;
+
+	let alpn_raw = str_val(node.alpn, '');
+	if (alpn_raw != '') {
+		let alpn = [];
+		for (let item in split(alpn_raw, ',')) {
+			let a = trim(item);
+			if (a != '' && match(a, /^[A-Za-z0-9.\/-]+$/))
+				push(alpn, a);
+		}
+		if (length(alpn) > 0)
+			tls.alpn = alpn;
+	}
+
+	if (allow_utls) {
+		let fp = lc(str_val(node.fp, ''));
+		if (fp != '' && match(fp, /^[a-z0-9_]+$/)) {
+			tls.utls = {
+				enabled: true,
+				fingerprint: fp
+			};
+		}
+	}
+
+	return tls;
+}
+
+function build_transport(node) {
+	let t = lc(str_val(node.transport, ''));
+	if (t == '' || t == 'tcp')
+		return null;
+
+	let path = str_val(node.ws_path, '');
+	let host = str_val(node.ws_host, '');
+
+	if (t == 'ws') {
+		let obj = { type: 'ws' };
+		if (path != '')
+			obj.path = path;
+		if (host != '')
+			obj.headers = { Host: host };
+		return obj;
+	}
+	if (t == 'http') {
+		let obj = { type: 'http' };
+		if (path != '')
+			obj.path = path;
+		if (host != '')
+			obj.host = [ host ];
+		return obj;
+	}
+	if (t == 'httpupgrade') {
+		let obj = { type: 'httpupgrade' };
+		if (path != '')
+			obj.path = path;
+		if (host != '')
+			obj.host = host;
+		return obj;
+	}
+
+	fail(sprintf('unsupported transport: %s', t));
+}
+
+function build_outbound(node) {
+	let proto = lc(str_val(node.protocol, ''));
+	if (!SUPPORTED_PROTOCOLS[proto])
+		fail(sprintf('unsupported protocol: %s', proto));
+
+	let server = str_val(node.server, '');
+	if (!is_valid_host(server))
+		fail(sprintf('invalid IPv4/domain server address: %s', server));
+
+	let port = parse_port(node.port);
+	if (port == 0)
+		fail(sprintf('invalid server port: %s', str_val(node.port, '')));
+
+	let ob = {
+		type: proto,
+		tag: 'proxy',
+		server: server,
+		server_port: port,
+		routing_mark: ROUTING_MARK
+	};
+
+	if (proto == 'anytls') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			fail('anytls node requires password');
+		ob.password = pw;
+		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
+		if (tls)
+			ob.tls = tls;
+	}
+	else if (proto == 'hysteria2') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			fail('hysteria2 node requires password');
+		ob.password = pw;
+		ob.tls = build_tls(node, true, false);
+	}
+	else if (proto == 'vless') {
+		let uuid = str_val(node.uuid, '');
+		if (uuid == '')
+			fail('vless node requires uuid');
+		ob.uuid = uuid;
+		let flow = str_val(node.flow, '');
+		if (flow != '' && lc(flow) != 'null' && flow != '~')
+			ob.flow = flow;
+		let tls = build_tls(node, false, true);
+		if (tls)
+			ob.tls = tls;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'trojan') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			fail('trojan node requires password');
+		ob.password = pw;
+		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
+		if (tls)
+			ob.tls = tls;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'vmess') {
+		let uuid = str_val(node.uuid, '');
+		if (uuid == '')
+			fail('vmess node requires uuid');
+		ob.uuid = uuid;
+		ob.security = str_val(node.security, 'auto') || 'auto';
+		let aid_s = str_val(node.alter_id, '0');
+		ob.alter_id = match(aid_s, /^[0-9]+$/) ? int(aid_s) : 0;
+		let tls = build_tls(node, false, true);
+		if (tls)
+			ob.tls = tls;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'shadowsocks') {
+		let method = str_val(node.method, '');
+		let pw = str_val(node.password, '');
+		if (method == '' || pw == '')
+			fail('shadowsocks node requires method and password');
+		ob.method = method;
+		ob.password = pw;
+	}
+
+	return ob;
+}
+
+function get_dnsmasq_confdir(ctx) {
+	let confdir = null;
+	ctx.foreach('dhcp', 'dnsmasq', function(s) {
+		if (confdir != null)
+			return;
+		let raw = str_val(s.confdir, '');
+		if (raw != '')
+			confdir = split(raw, ',')[0];
+		else
+			confdir = sprintf('/tmp/dnsmasq.%s.d', s['.name']);
+	});
+	return confdir || '/tmp/dnsmasq.d';
+}
+
+function get_lan_ipv4(ctx) {
+	let raw = str_val(ctx.get('network', 'lan', 'ipaddr'), '');
+	if (raw == '')
+		return '';
+	let ip = split(raw, '/')[0];
+	return is_ipv4(ip) ? ip : '';
+}
+
+function ensure_dir(path, mode) {
+	let st = fs.stat(path);
+	if (st && st.type == 'directory')
+		return;
+	let parts = split(path, '/');
+	let cur = (substr(path, 0, 1) == '/') ? '' : '.';
+	for (let p in parts) {
+		if (p == '' || p == '.')
+			continue;
+		cur = (cur == '') ? ('/' + p) : (cur + '/' + p);
+		let cst = fs.stat(cur);
+		if (cst && cst.type == 'directory')
+			continue;
+		if (!fs.mkdir(cur, mode ?? 448))
+			fail(sprintf('cannot create directory: %s', cur));
+	}
+}
+
+function write_strict(path, content, mode) {
+	if (!fs.writefile(path, content))
+		fail(sprintf('cannot write file: %s', path));
+	if (mode != null)
+		fs.chmod(path, mode);
+}
+
+let ctx = cursor();
+let global = ctx.get_all('k2p_proxy', 'global');
+if (!global)
+	fail('missing UCI section k2p_proxy.global');
+
+let node_id = str_val(global.node, '');
+if (node_id == '')
+	fail('no active node selected in k2p_proxy.global.node');
+
+let node = ctx.get_all('k2p_proxy', node_id);
+if (!node || node['.type'] != 'node')
+	fail(sprintf('active node section not found: %s', node_id));
+
+let proxy_mode = lc(str_val(global.proxy_mode, 'gfw'));
+if (proxy_mode != 'global' && proxy_mode != 'gfw' && proxy_mode != 'domain_list')
+	fail(sprintf('invalid proxy_mode: %s', proxy_mode));
+
+let direct_dns = str_val(global.direct_dns, '223.5.5.5');
+let remote_dns = str_val(global.remote_dns, '1.1.1.1');
+if (!is_ipv4(direct_dns))
+	fail(sprintf('invalid direct_dns IPv4: %s', direct_dns));
+if (!is_ipv4(remote_dns))
+	fail(sprintf('invalid remote_dns IPv4: %s', remote_dns));
+
+let udp_enabled = (str_val(global.udp_enabled, '1') == '1');
+let bypass_lan = (str_val(global.bypass_lan, '1') == '1');
+let is_global = (proxy_mode == 'global');
+
+let node_outbound = build_outbound(node);
+let node_server = node_outbound.server;
+let node_is_ip = is_ipv4(node_server);
+let domains = is_global ? [] : load_proxy_domains();
+
+// Build sing-box 1.14.x config
+let dns_rules = [];
+if (!node_is_ip) {
+	push(dns_rules, {
+		action: 'route',
+		domain: [ node_server ],
+		server: 'direct_dns'
+	});
+}
+if (!is_global) {
+	push(dns_rules, {
+		action: 'route',
+		domain_suffix: domains,
+		server: 'remote_dns'
+	});
+}
+
+let inbounds = [
+	{
+		type: 'redirect',
+		tag: 'redirect_tcp',
+		listen: '0.0.0.0',
+		listen_port: PROXY_PORT
+	}
+];
+if (udp_enabled) {
+	push(inbounds, {
+		type: 'tproxy',
+		tag: 'tproxy_udp',
+		listen: '0.0.0.0',
+		listen_port: PROXY_PORT,
+		network: 'udp'
+	});
+}
+push(inbounds, {
+	type: 'direct',
+	tag: 'dns_in',
+	listen: '127.0.0.1',
+	listen_port: DNS_PORT
+});
+
+let sb_config = {
+	log: {
+		level: 'warn',
+		timestamp: true
+	},
+	dns: {
+		servers: [
+			{
+				type: 'udp',
+				tag: 'direct_dns',
+				server: direct_dns,
+				server_port: 53,
+				routing_mark: ROUTING_MARK
+			},
+			{
+				type: 'tcp',
+				tag: 'remote_dns',
+				server: remote_dns,
+				server_port: 53,
+				detour: 'proxy'
+			}
+		],
+		rules: dns_rules,
+		final: is_global ? 'remote_dns' : 'direct_dns',
+		strategy: 'ipv4_only'
+	},
+	inbounds: inbounds,
+	outbounds: [
+		node_outbound,
+		{
+			type: 'direct',
+			tag: 'direct',
+			routing_mark: ROUTING_MARK
+		}
+	],
+	route: {
+		default_domain_resolver: 'direct_dns',
+		rules: [
+			{
+				inbound: [ 'dns_in' ],
+				action: 'hijack-dns'
+			},
+			{
+				ip_is_private: true,
+				outbound: 'direct'
+			}
+		],
+		final: 'proxy'
+	}
+};
+
+// Build atomic nftables ruleset
+let bypass_elems = [
+	'0.0.0.0/8',
+	'127.0.0.0/8',
+	'169.254.0.0/16',
+	'224.0.0.0/4',
+	'240.0.0.0/4',
+	'255.255.255.255/32'
+];
+if (bypass_lan) {
+	for (let cidr in [
+		'10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12',
+		'192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16',
+		'198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24'
+	])
+		push(bypass_elems, cidr);
+}
+else {
+	let lan_ip = get_lan_ipv4(ctx);
+	if (lan_ip != '')
+		push(bypass_elems, lan_ip);
+}
+push(bypass_elems, direct_dns);
+if (node_is_ip)
+	push(bypass_elems, node_server);
+
+let dedup_bypass = [];
+let seen_bypass = {};
+for (let e in bypass_elems) {
+	if (!seen_bypass[e]) {
+		seen_bypass[e] = true;
+		push(dedup_bypass, e);
+	}
+}
+
+let tcp_action = is_global
+	? sprintf('meta l4proto tcp redirect to :%d', PROXY_PORT)
+	: sprintf('ip daddr @proxy_v4 meta l4proto tcp redirect to :%d', PROXY_PORT);
+let udp_action = is_global
+	? sprintf('meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT)
+	: sprintf('ip daddr @proxy_v4 meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT);
+
+let nft_lines = [
+	'table inet k2p_proxy {',
+	'\tset bypass_v4 {',
+	'\t\ttype ipv4_addr',
+	'\t\tflags interval',
+	'\t\tauto-merge',
+	sprintf('\t\telements = { %s }', join(', ', dedup_bypass)),
+	'\t}'
+];
+if (!is_global) {
+	push(nft_lines,
+		'\tset proxy_v4 {',
+		'\t\ttype ipv4_addr',
+		'\t\tflags timeout',
+		'\t\ttimeout 24h',
+		'\t}'
+	);
+}
+push(nft_lines,
+	'\tchain prerouting_tcp {',
+	'\t\ttype nat hook prerouting priority dstnat - 5; policy accept;',
+	'\t\tmeta nfproto != ipv4 return',
+	'\t\tiifname != "br-lan" return',
+	'\t\tmeta mark & 0xff == 0xff return',
+	'\t\tip daddr @bypass_v4 return',
+	'\t\ttcp dport 53 return',
+	'\t\t' + tcp_action,
+	'\t}'
+);
+if (udp_enabled) {
+	push(nft_lines,
+		'\tchain prerouting_udp {',
+		'\t\ttype filter hook prerouting priority mangle; policy accept;',
+		'\t\tmeta nfproto != ipv4 return',
+		'\t\tiifname != "br-lan" return',
+		'\t\tmeta mark & 0xff == 0xff return',
+		'\t\tip daddr @bypass_v4 return',
+		'\t\tudp dport { 53, 67, 68 } return',
+		'\t\t' + udp_action,
+		'\t}'
+	);
+}
+push(nft_lines,
+	'\tchain output_tcp {',
+	'\t\ttype nat hook output priority -100; policy accept;',
+	'\t\tmeta nfproto != ipv4 return',
+	'\t\tmeta mark & 0xff == 0xff return',
+	'\t\tip daddr @bypass_v4 return',
+	'\t\ttcp dport 53 return',
+	'\t\t' + tcp_action,
+	'\t}',
+	'}'
+);
+
+// Build dnsmasq-full nftset/forward config
+let dnsmasq_dir = get_dnsmasq_confdir(ctx);
+let dnsmasq_conf_path = sprintf('%s/k2p_proxy.conf', dnsmasq_dir);
+let dm_lines = [];
+if (is_global) {
+	push(dm_lines,
+		'# Generated by k2p_proxy (global mode)',
+		'no-resolv',
+		sprintf('server=127.0.0.1#%d', DNS_PORT)
+	);
+}
+else {
+	push(dm_lines, '# Generated by k2p_proxy (gfw/domain_list nftset mode)');
+	if (!node_is_ip && is_valid_domain(lc(node_server)))
+		push(dm_lines, sprintf('server=/%s/%s', lc(node_server), direct_dns));
+	for (let d in domains) {
+		push(dm_lines, sprintf('server=/%s/127.0.0.1#%d', d, DNS_PORT));
+		push(dm_lines, sprintf('nftset=/%s/4#inet#k2p_proxy#proxy_v4', d));
+	}
+}
+
+ensure_dir(OUT_DIR, 448);
+ensure_dir(dnsmasq_dir, 493);
+
+write_strict(OUT_DIR + '/sing-box.json', sprintf('%.2J\n', sb_config), 384);
+write_strict(OUT_DIR + '/rules.nft', join('\n', nft_lines) + '\n', 384);
+write_strict(OUT_DIR + '/dnsmasq_conf.path', dnsmasq_conf_path + '\n', 384);
+write_strict(OUT_DIR + '/node_server.txt', node_server + '\n', 384);
+write_strict(OUT_DIR + '/direct_dns.txt', direct_dns + '\n', 384);
+write_strict(OUT_DIR + '/udp_enabled.txt', (udp_enabled ? '1' : '0') + '\n', 384);
+write_strict(OUT_DIR + '/proxy_mode.txt', proxy_mode + '\n', 384);
+write_strict(dnsmasq_conf_path, join('\n', dm_lines) + '\n', 420);
+
+printf('%.2J\n', {
+	code: 0,
+	node: node_id,
+	server: node_server,
+	server_is_ip: node_is_ip,
+	proxy_mode: proxy_mode,
+	udp_enabled: udp_enabled,
+	dnsmasq_conf: dnsmasq_conf_path,
+	domains: length(domains)
+});

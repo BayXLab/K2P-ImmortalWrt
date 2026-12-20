@@ -58,6 +58,22 @@ function renderProxyStatus(data) {
 	}, label);
 }
 
+function formatProxyMode(data) {
+	var mode = data.proxy_mode || '';
+	var label;
+	if (mode === 'global')
+		label = _('Global Proxy');
+	else if (mode === 'gfw' || mode === 'domain_list')
+		label = _('Domain List (GFW / Direct CN)');
+	else
+		label = mode || '-';
+
+	if (data.proxy_enabled !== undefined && Number(data.proxy_enabled) !== 1)
+		label += ' (' + _('Disabled') + ')';
+
+	return label;
+}
+
 function renderStatusTable(data) {
 	var memTotal = data.mem_total_kb || 0;
 	var memAvail = data.mem_avail_kb || 0;
@@ -67,6 +83,8 @@ function renderStatusTable(data) {
 		[_('Custom Note'), data.custom_note || '-'],
 		[_('Service Enabled'), Number(data.enabled) === 1 ? _('Enabled') : _('Disabled')],
 		[_('Proxy Core Status'), renderProxyStatus(data)],
+		[_('Active Node'), data.active_node_remark || '-'],
+		[_('Proxy Mode'), formatProxyMode(data)],
 		[_('System Uptime'), formatUptime(data.uptime)],
 		[_('Load Average'), data.load_avg || '-'],
 		[_('Memory (Used / Total)'), formatMiB(memUsed) + ' / ' + formatMiB(memTotal) + ' (' + _('Avail') + ': ' + formatMiB(memAvail) + ')'],
@@ -168,6 +186,10 @@ return view.extend({
 						'class': 'btn cbi-button cbi-button-apply',
 						'click': ui.createHandlerFn(this, 'handleAction', 'reload_panel')
 					}, _('Reload Panel Service')),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-apply',
+						'click': ui.createHandlerFn(this, 'handleAction', 'reload_proxy')
+					}, _('Reload Proxy')),
 					E('button', {
 						'class': 'btn cbi-button cbi-button-action',
 						'click': ui.createHandlerFn(this, 'handleAction', 'drop_caches')
