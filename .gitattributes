@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.config text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.po text eol=lf
+Makefile text eol=lf
+files/** text eol=lf
+packages/** text eol=lf

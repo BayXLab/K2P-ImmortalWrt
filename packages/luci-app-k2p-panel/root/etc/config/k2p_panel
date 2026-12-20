@@ -1,0 +1,5 @@
+config main 'global'
+	option enabled '1'
+	option custom_note 'K2P A1 Custom Firmware'
+	option refresh_interval '5'
+	option log_level 'info'

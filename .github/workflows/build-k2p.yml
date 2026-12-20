@@ -1,0 +1,130 @@
+name: Build Phicomm K2P A1 ImmortalWrt
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'ImmortalWrt 分支'
+        required: true
+        default: 'openwrt-24.10'
+      release_tag:
+        description: '是否自动创建 GitHub Release 发布固件'
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'configs/**'
+      - 'feeds/**'
+      - 'files/**'
+      - 'packages/**'
+      - 'patches/**'
+      - 'scripts/**'
+      - '.github/workflows/build-k2p.yml'
+
+permissions:
+  contents: write
+
+env:
+  IMMORTALWRT_REPO: https://github.com/immortalwrt/immortalwrt.git
+  IMMORTALWRT_BRANCH: ${{ github.event.inputs.branch || 'openwrt-24.10' }}
+  CONFIG_FILE: configs/k2p_a1_lite.config
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev \
+            libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch \
+            pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons \
+            squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget \
+            xmlto xxd zlib1g-dev
+
+      - name: Clone ImmortalWrt source
+        run: |
+          git clone --depth 1 -b "$IMMORTALWRT_BRANCH" "$IMMORTALWRT_REPO" immortalwrt
+
+      - name: Update and install feeds
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/diy-part1.sh "$PWD/immortalwrt"
+          cd immortalwrt
+          ./scripts/feeds update -a
+          # 优先使用 passwall_packages 中的最新 sing-box (v1.12+，支持 AnyTLS)
+          rm -rf feeds/packages/net/sing-box
+          ./scripts/feeds install -a
+          cd ..
+          ./scripts/diy-part2.sh "$PWD/immortalwrt"
+
+      - name: Load K2P A1 config
+        run: |
+          cp "$CONFIG_FILE" immortalwrt/.config
+          cd immortalwrt
+          make defconfig
+
+      - name: Download package sources
+        working-directory: immortalwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: immortalwrt
+        run: |
+          echo "Compiling with $(nproc) threads..."
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Check 16MB flash size limit
+        run: |
+          ./scripts/check-size.sh immortalwrt/bin/targets/ramips/mt7621
+
+      - name: Collect output artifacts
+        run: |
+          mkdir -p output
+          cp immortalwrt/bin/targets/ramips/mt7621/*phicomm_k2p* output/
+          cp immortalwrt/bin/targets/ramips/mt7621/sha256sums output/ 2>/dev/null || true
+          find immortalwrt/bin/packages -name '*k2p-panel*.ipk' -exec cp {} output/ \; || true
+          ls -lh output/
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: k2p-a1-immortalwrt-${{ env.IMMORTALWRT_BRANCH }}
+          path: output/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'push' || github.event.inputs.release_tag == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: k2p-a1-${{ github.run_number }}
+          name: K2P A1 ImmortalWrt (${{ env.IMMORTALWRT_BRANCH }} #${{ github.run_number }})
+          body: |
+            ### 斐讯 K2P A1 定制软路由固件
+            - **底座**：ImmortalWrt `${{ env.IMMORTALWRT_BRANCH }}` (`ramips/mt7621`, `phicomm_k2p`)
+            - **代理核心**：PassWall + 单内核 `sing-box`（支持 AnyTLS / Hysteria2 / VLESS / Trojan / VMess，nftables 透明代理）
+            - **自定义插件**：`luci-app-k2p-panel`（二次开发控制面板模板）
+            - **默认管理后台**：`http://192.168.6.1`（账号 `root`，默认无密码）
+            - **Breed 刷机**：在 Breed 固件更新页选择 `*phicomm_k2p-squashfs-sysupgrade.bin` 刷入即可。
+          files: output/*

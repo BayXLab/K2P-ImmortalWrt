@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=10
+USE_PROCD=1
+
+CONF="k2p_panel"
+
+start_service() {
+	config_load "$CONF"
+	local enabled custom_note log_level
+	config_get_bool enabled global enabled 0
+	config_get custom_note global custom_note "K2P A1"
+	config_get log_level global log_level "info"
+
+	[ "$enabled" -eq 1 ] || return 0
+
+	logger -t k2p_panel "Starting K2P Panel service (level=$log_level, note=$custom_note)"
+
+	# 如需常驻后台守护进程（如你自己写的 C/Go/Shell 程序），可取消下面注释：
+	# procd_open_instance
+	# procd_set_param command /usr/bin/your-daemon --level "$log_level"
+	# procd_set_param respawn
+	# procd_set_param stdout 1
+	# procd_set_param stderr 1
+	# procd_close_instance
+}
+
+stop_service() {
+	logger -t k2p_panel "Stopping K2P Panel service"
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "$CONF"
+}

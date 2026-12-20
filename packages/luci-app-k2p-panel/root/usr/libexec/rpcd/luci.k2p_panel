@@ -1,0 +1,82 @@
+#!/bin/sh
+# RPCD ubus 后端接口：向 LuCI 前端提供自定义 API
+# 调试命令（在路由器 SSH 中执行）：
+#   ubus call luci.k2p_panel status
+#   ubus call luci.k2p_panel run_action '{"action":"reload_panel"}'
+
+. /usr/share/libubox/jshn.sh
+
+case "$1" in
+	list)
+		json_init
+		json_add_object "status"
+		json_close_object
+		json_add_object "run_action"
+			json_add_string "action" "string"
+		json_close_object
+		json_dump
+		;;
+	call)
+		case "$2" in
+			status)
+				mem_total=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+				mem_avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+				load_avg=$(awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null)
+				uptime_sec=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null)
+				overlay_info=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $2" "$3" "$4}')
+				overlay_total=$(echo "$overlay_info" | awk '{print $1}')
+				overlay_used=$(echo "$overlay_info" | awk '{print $2}')
+				overlay_avail=$(echo "$overlay_info" | awk '{print $3}')
+
+				pw_running=0
+				if pgrep -f "sing-box|chinadns-ng" >/dev/null 2>&1; then
+					pw_running=1
+				fi
+
+				enabled=$(uci -q get k2p_panel.global.enabled || echo "0")
+				custom_note=$(uci -q get k2p_panel.global.custom_note || echo "")
+
+				json_init
+				json_add_int "enabled" "${enabled:-0}"
+				json_add_string "custom_note" "$custom_note"
+				json_add_int "uptime" "${uptime_sec:-0}"
+				json_add_string "load_avg" "${load_avg:-0 0 0}"
+				json_add_int "mem_total_kb" "${mem_total:-0}"
+				json_add_int "mem_avail_kb" "${mem_avail:-0}"
+				json_add_int "overlay_total_kb" "${overlay_total:-0}"
+				json_add_int "overlay_used_kb" "${overlay_used:-0}"
+				json_add_int "overlay_avail_kb" "${overlay_avail:-0}"
+				json_add_int "proxy_running" "$pw_running"
+				json_dump
+				;;
+			run_action)
+				read -r input
+				json_load "$input"
+				json_get_var action action
+
+				code=0
+				msg="OK"
+				case "$action" in
+					reload_panel)
+						/etc/init.d/k2p_panel reload >/dev/null 2>&1
+						msg="已重载 k2p_panel 服务"
+						;;
+					drop_caches)
+						sync
+						echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+						msg="已释放系统页面缓存"
+						;;
+					*)
+						code=1
+						msg="未知操作: $action"
+						;;
+				esac
+
+				json_init
+				json_add_int "code" "$code"
+				json_add_string "message" "$msg"
+				json_dump
+				;;
+		esac
+		;;
+esac

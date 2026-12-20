@@ -1,0 +1,17 @@
+{
+	"luci-app-k2p-panel": {
+		"description": "Grant access to K2P Control Panel LuCI app",
+		"read": {
+			"uci": [ "k2p_panel" ],
+			"ubus": {
+				"luci.k2p_panel": [ "status" ]
+			}
+		},
+		"write": {
+			"uci": [ "k2p_panel" ],
+			"ubus": {
+				"luci.k2p_panel": [ "run_action" ]
+			}
+		}
+	}
+}

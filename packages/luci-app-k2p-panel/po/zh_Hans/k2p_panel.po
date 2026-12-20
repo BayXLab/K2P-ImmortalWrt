@@ -1,0 +1,88 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "K2P Control Panel"
+msgstr "K2P 控制面板"
+
+msgid "Overview"
+msgstr "状态总览"
+
+msgid "Settings"
+msgstr "参数设置"
+
+msgid "Custom LuCI Web panel template for Phicomm K2P A1 (ImmortalWrt 24.10)."
+msgstr "斐讯 K2P A1（ImmortalWrt 24.10）自定义 LuCI Web 二次开发模板。"
+
+msgid "Runtime Overview"
+msgstr "运行状态"
+
+msgid "Quick Actions"
+msgstr "快捷操作"
+
+msgid "Reload Panel Service"
+msgstr "重载面板服务"
+
+msgid "Drop Page Caches"
+msgstr "释放内存缓存"
+
+msgid "Custom Note"
+msgstr "自定义备注"
+
+msgid "Service Enabled"
+msgstr "服务状态"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "Proxy Core Status"
+msgstr "代理核心状态"
+
+msgid "Running"
+msgstr "运行中"
+
+msgid "Stopped"
+msgstr "未运行"
+
+msgid "System Uptime"
+msgstr "运行时间"
+
+msgid "Load Average"
+msgstr "系统负载"
+
+msgid "Memory (Used / Total)"
+msgstr "内存（已用 / 总计）"
+
+msgid "Avail"
+msgstr "可用"
+
+msgid "Overlay Flash (Avail / Total)"
+msgstr "Overlay 闪存（可用 / 总计）"
+
+msgid "K2P Panel Settings"
+msgstr "K2P 面板设置"
+
+msgid "Configure custom options stored in /etc/config/k2p_panel. Saving automatically triggers /etc/init.d/k2p_panel reload."
+msgstr "配置保存在 /etc/config/k2p_panel，点击保存并应用后会自动触发 /etc/init.d/k2p_panel 重载。"
+
+msgid "General Settings"
+msgstr "基础设置"
+
+msgid "Enable Service"
+msgstr "启用服务"
+
+msgid "Displayed on the Overview dashboard."
+msgstr "显示在状态总览看板中。"
+
+msgid "Status Refresh Interval (s)"
+msgstr "状态刷新间隔（秒）"
+
+msgid "Log Level"
+msgstr "日志级别"
+
+msgid "Done"
+msgstr "操作完成"

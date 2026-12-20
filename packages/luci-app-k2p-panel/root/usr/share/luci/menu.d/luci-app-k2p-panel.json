@@ -1,0 +1,29 @@
+{
+	"admin/services/k2p_panel": {
+		"title": "K2P Control Panel",
+		"order": 10,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-k2p-panel" ],
+			"uci": { "k2p_panel": true }
+		}
+	},
+	"admin/services/k2p_panel/overview": {
+		"title": "Overview",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "k2p_panel/overview"
+		}
+	},
+	"admin/services/k2p_panel/settings": {
+		"title": "Settings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "k2p_panel/settings"
+		}
+	}
+}

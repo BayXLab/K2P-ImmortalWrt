@@ -1,0 +1,15 @@
+# Local OpenWrt / ImmortalWrt build tree
+build_dir/
+immortalwrt/
+sdk/
+output/
+*.bin
+*.ipk
+*.tar.gz
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
