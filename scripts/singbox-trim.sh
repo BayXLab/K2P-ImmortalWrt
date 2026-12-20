@@ -3,8 +3,8 @@
 # 保留入站：redirect / tproxy / direct / socks / http / mixed
 # 保留出站：anytls / hysteria2 / vless / trojan / vmess / shadowsocks / socks / http / direct / block / selector / urltest
 # 保留 DNS：tcp / udp / tls / https / hosts / local / fakeip
-# 保留 CLI：run / check / version / format / merge / rule-set
-# 移除：tun / ssh / tor / snell / shadowtls / naive / bridge / openconnect / openvpn / api / geoip / geosite / tools / schema / generate / 服务端入站
+# 保留 CLI：run / check / version
+# 移除：tun / ssh / tor / snell / shadowtls / naive / bridge / openconnect / openvpn / api / geoip / geosite / tools / schema / generate / rule-set / format / merge / 服务端入站
 set -euo pipefail
 
 SB_DIR="${1:?Usage: singbox-trim.sh <sing-box-source-dir>}"
@@ -130,7 +130,7 @@ EOF
 if [ -d "$SB_DIR/cmd/sing-box" ]; then
     (
         cd "$SB_DIR/cmd/sing-box"
-        rm -f cmd_api*.go cmd_geoip*.go cmd_geosite*.go cmd_tools*.go cmd_schema*.go cmd_generate*.go generate_completions.go
+        rm -f cmd_api*.go cmd_geoip*.go cmd_geosite*.go cmd_tools*.go cmd_schema*.go cmd_generate*.go cmd_rule_set*.go cmd_format*.go cmd_merge*.go generate_completions.go
     )
 fi
 

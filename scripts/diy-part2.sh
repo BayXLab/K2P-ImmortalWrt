@@ -25,16 +25,12 @@ for p in "$REPO_ROOT"/patches/*.patch; do
 done
 shopt -u nullglob
 
-echo "==> [diy-part2] 优化 sing-box 体积（strip + UPX LZMA 压缩，适配 K2P 16MB 闪存） ..."
+echo "==> [diy-part2] 优化 sing-box 体积（strip 调试符号 + 源码精简，禁用 UPX 以避免在 K2P 128MB 内存下锁定 24MB Shmem） ..."
 SINGBOX_MK="$OPENWRT_DIR/feeds/passwall_packages/sing-box/Makefile"
 if [ -f "$SINGBOX_MK" ]; then
     # 注入 -s -w 去除 Go 符号表与调试信息
     if ! grep -q "GO_PKG_LDFLAGS:=-s -w" "$SINGBOX_MK"; then
         sed -i '/GO_PKG_LDFLAGS_X:=/a GO_PKG_LDFLAGS:=-s -w' "$SINGBOX_MK"
-    fi
-    # 禁用 OpenWrt 对已 UPX 压缩二进制的二次 strip（防止损坏 UPX 头）
-    if ! grep -q "^RSTRIP:=:" "$SINGBOX_MK"; then
-        sed -i '/^include \$(INCLUDE_DIR)\/package.mk/a RSTRIP:=:' "$SINGBOX_MK"
     fi
     # 在 Build/Prepare 阶段调用 singbox-trim.sh 裁剪冗余协议与子命令（保留 anytls/hysteria2/vless/trojan/vmess/ss）
     if ! grep -q "singbox-trim.sh" "$SINGBOX_MK"; then
@@ -49,11 +45,11 @@ if [ -f "$SINGBOX_MK" ]; then
             { print }
         ' "$SINGBOX_MK" > "$SINGBOX_MK.tmp" && mv "$SINGBOX_MK.tmp" "$SINGBOX_MK"
     fi
-    # 在 install 阶段先 strip 再执行 upx --lzma --best 压缩（使用新版 upx 5.x）
-    if ! grep -q "upx --lzma" "$SINGBOX_MK"; then
-        sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tls -lh $(1)/usr/bin/sing-box\n\tif command -v upx >/dev/null 2>&1; then upx --lzma --best $(1)/usr/bin/sing-box && upx -t $(1)/usr/bin/sing-box && ls -lh $(1)/usr/bin/sing-box; fi' "$SINGBOX_MK"
+    # 仅执行 strip，不使用 UPX（Raw 文件交由 1MB SquashFS XZ 压缩，仅多占 ~464KB 闪存但可省 ~20MB 运行内存）
+    if ! grep -q "strip \$(1)/usr/bin/sing-box" "$SINGBOX_MK"; then
+        sed -i '/\$(call GoPackage\/Package\/Install\/Bin,\$(1))/a \\t$(TARGET_CROSS)strip $(1)/usr/bin/sing-box || true\n\tls -lh $(1)/usr/bin/sing-box' "$SINGBOX_MK"
     fi
-    echo "    已应用 sing-box strip + UPX 补丁。"
+    echo "    已应用 sing-box 精简 + strip 补丁（无 UPX）。"
 fi
 
 echo "==> [diy-part2] 精简 PassWall 预置 chnlist（1.4MB 文本，刷机后可按需在线更新规则） ..."
