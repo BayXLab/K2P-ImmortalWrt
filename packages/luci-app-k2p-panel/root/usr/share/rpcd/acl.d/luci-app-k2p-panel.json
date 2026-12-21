@@ -10,7 +10,7 @@
 		"write": {
 			"uci": [ "k2p_panel", "k2p_proxy" ],
 			"ubus": {
-				"luci.k2p_panel": [ "run_action", "import_clash", "import_url" ]
+				"luci.k2p_panel": [ "run_action", "import_clash", "import_url", "update_sub" ]
 			}
 		}
 	}

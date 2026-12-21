@@ -11,6 +11,10 @@ const CUSTOM_DOMAINS_FILE = '/etc/k2p_proxy/proxy_domains.txt';
 const PROXY_PORT = 1041;
 const DNS_PORT = 15353;
 const ROUTING_MARK = 255;
+const DEFAULT_PROBE_URL = 'https://www.gstatic.com/generate_204';
+const DEFAULT_FAILOVER_INTERVAL = '5m';
+const DEFAULT_FAILOVER_TOLERANCE = 50;
+const DEFAULT_FAILOVER_MAX_NODES = 12;
 
 const DEFAULT_PROXY_DOMAINS = [
 	'google.com', 'googleapis.com', 'gstatic.com', 'googlevideo.com',
@@ -188,7 +192,7 @@ function build_transport(node) {
 	fail(sprintf('unsupported transport: %s', t));
 }
 
-function build_outbound(node) {
+function build_outbound(node, tag) {
 	let proto = lc(str_val(node.protocol, ''));
 	if (!SUPPORTED_PROTOCOLS[proto])
 		fail(sprintf('unsupported protocol: %s', proto));
@@ -203,7 +207,7 @@ function build_outbound(node) {
 
 	let ob = {
 		type: proto,
-		tag: 'proxy',
+		tag: tag || 'proxy',
 		server: server,
 		server_port: port,
 		routing_mark: ROUTING_MARK
@@ -326,18 +330,138 @@ function write_strict(path, content, mode) {
 		fs.chmod(path, mode);
 }
 
+function build_outbound_safe(node, tag) {
+	let proto = lc(str_val(node.protocol, ''));
+	if (!SUPPORTED_PROTOCOLS[proto])
+		return null;
+	let server = str_val(node.server, '');
+	if (!is_valid_host(server))
+		return null;
+	let port = parse_port(node.port);
+	if (port == 0)
+		return null;
+
+	let ob = {
+		type: proto,
+		tag: tag,
+		server: server,
+		server_port: port,
+		routing_mark: ROUTING_MARK
+	};
+
+	if (proto == 'anytls') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			return null;
+		ob.password = pw;
+		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
+		if (tls)
+			ob.tls = tls;
+	}
+	else if (proto == 'hysteria2') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			return null;
+		ob.password = pw;
+		ob.tls = build_tls(node, true, false);
+	}
+	else if (proto == 'vless') {
+		let uuid = str_val(node.uuid, '');
+		if (uuid == '')
+			return null;
+		ob.uuid = uuid;
+		let flow = str_val(node.flow, '');
+		if (flow != '' && lc(flow) != 'null' && flow != '~')
+			ob.flow = flow;
+		let tls = build_tls(node, false, true);
+		if (tls)
+			ob.tls = tls;
+		let t = lc(str_val(node.transport, ''));
+		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
+			return null;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'trojan') {
+		let pw = str_val(node.password, '');
+		if (pw == '')
+			return null;
+		ob.password = pw;
+		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
+		if (tls)
+			ob.tls = tls;
+		let t = lc(str_val(node.transport, ''));
+		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
+			return null;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'vmess') {
+		let uuid = str_val(node.uuid, '');
+		if (uuid == '')
+			return null;
+		ob.uuid = uuid;
+		ob.security = str_val(node.security, 'auto') || 'auto';
+		let aid_s = str_val(node.alter_id, '0');
+		ob.alter_id = match(aid_s, /^[0-9]+$/) ? int(aid_s) : 0;
+		let tls = build_tls(node, false, true);
+		if (tls)
+			ob.tls = tls;
+		let t = lc(str_val(node.transport, ''));
+		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
+			return null;
+		let tr = build_transport(node);
+		if (tr)
+			ob.transport = tr;
+	}
+	else if (proto == 'shadowsocks') {
+		let method = str_val(node.method, '');
+		let pw = str_val(node.password, '');
+		if (method == '' || pw == '')
+			return null;
+		ob.method = method;
+		ob.password = pw;
+	}
+
+	return ob;
+}
+
 let ctx = cursor();
 let global = ctx.get_all('k2p_proxy', 'global');
 if (!global)
 	fail('missing UCI section k2p_proxy.global');
 
-let node_id = str_val(global.node, '');
-if (node_id == '')
-	fail('no active node selected in k2p_proxy.global.node');
+let auto_failover = (str_val(global.auto_failover, '1') == '1');
+let failover_interval = str_val(global.failover_interval, DEFAULT_FAILOVER_INTERVAL);
+if (!match(failover_interval, /^[1-9][0-9]*[smh]$/))
+	failover_interval = DEFAULT_FAILOVER_INTERVAL;
 
-let node = ctx.get_all('k2p_proxy', node_id);
-if (!node || node['.type'] != 'node')
-	fail(sprintf('active node section not found: %s', node_id));
+let tol_s = str_val(global.failover_tolerance, '' + DEFAULT_FAILOVER_TOLERANCE);
+let failover_tolerance = match(tol_s, /^[0-9]+$/) ? int(tol_s) : DEFAULT_FAILOVER_TOLERANCE;
+if (failover_tolerance < 0)
+	failover_tolerance = 0;
+if (failover_tolerance > 1000)
+	failover_tolerance = 1000;
+
+let max_s = str_val(global.failover_max_nodes, '' + DEFAULT_FAILOVER_MAX_NODES);
+let failover_max_nodes = match(max_s, /^[0-9]+$/) ? int(max_s) : DEFAULT_FAILOVER_MAX_NODES;
+if (failover_max_nodes > 64)
+	failover_max_nodes = 64;
+
+let node_id = str_val(global.node, '');
+let primary_node = null;
+if (node_id != '') {
+	let cand = ctx.get_all('k2p_proxy', node_id);
+	if (cand && cand['.type'] == 'node')
+		primary_node = cand;
+	else if (!auto_failover)
+		fail(sprintf('active node section not found: %s', node_id));
+}
+else if (!auto_failover) {
+	fail('no active node selected in k2p_proxy.global.node');
+}
 
 let proxy_mode = lc(str_val(global.proxy_mode, 'gfw'));
 if (proxy_mode != 'global' && proxy_mode != 'gfw' && proxy_mode != 'domain_list')
@@ -354,17 +478,95 @@ let udp_enabled = (str_val(global.udp_enabled, '1') == '1');
 let bypass_lan = (str_val(global.bypass_lan, '1') == '1');
 let is_global = (proxy_mode == 'global');
 
-let node_outbound = build_outbound(node);
-let node_server = node_outbound.server;
-let node_is_ip = is_ipv4(node_server);
+let proxy_outbounds = [];
+let candidate_ids = [];
+let candidate_domains = [];
+let candidate_ips = [];
+let seen_domain = {};
+let seen_ip = {};
+
+function track_server(srv) {
+	if (is_ipv4(srv)) {
+		if (!seen_ip[srv]) {
+			seen_ip[srv] = true;
+			push(candidate_ips, srv);
+		}
+	}
+	else {
+		let d = lc(srv);
+		if (is_valid_domain(d) && !seen_domain[d]) {
+			seen_domain[d] = true;
+			push(candidate_domains, d);
+		}
+	}
+}
+
+let use_urltest = false;
+if (!auto_failover) {
+	let ob = build_outbound(primary_node, 'proxy');
+	push(proxy_outbounds, ob);
+	push(candidate_ids, node_id);
+	track_server(ob.server);
+}
+else {
+	let raw_candidates = [];
+	if (primary_node)
+		push(raw_candidates, primary_node);
+	ctx.foreach('k2p_proxy', 'node', function(s) {
+		if (primary_node && s['.name'] == primary_node['.name'])
+			return;
+		push(raw_candidates, s);
+	});
+
+	let idx = 0;
+	for (let cn in raw_candidates) {
+		if (failover_max_nodes > 0 && length(proxy_outbounds) >= failover_max_nodes)
+			break;
+		let ob = build_outbound_safe(cn, sprintf('node_%d', idx));
+		if (!ob)
+			continue;
+		push(proxy_outbounds, ob);
+		push(candidate_ids, cn['.name']);
+		track_server(ob.server);
+		idx++;
+	}
+
+	if (length(proxy_outbounds) == 0)
+		fail('no valid proxy nodes found in k2p_proxy');
+
+	if (length(proxy_outbounds) == 1) {
+		proxy_outbounds[0].tag = 'proxy';
+	}
+	else {
+		use_urltest = true;
+		let member_tags = [];
+		for (let ob in proxy_outbounds)
+			push(member_tags, ob.tag);
+		unshift(proxy_outbounds, {
+			type: 'urltest',
+			tag: 'proxy',
+			outbounds: member_tags,
+			url: DEFAULT_PROBE_URL,
+			interval: failover_interval,
+			tolerance: failover_tolerance,
+			idle_timeout: '30m',
+			interrupt_exist_connections: false
+		});
+	}
+}
+
+let node_server = length(candidate_domains) > 0
+	? candidate_domains[0]
+	: (length(candidate_ips) > 0 ? candidate_ips[0] : '');
+let node_is_ip = (length(candidate_domains) == 0 && length(candidate_ips) > 0);
 let domains = is_global ? [] : load_proxy_domains();
 
 // Build sing-box 1.14.x config
 let dns_rules = [];
-if (!node_is_ip) {
+if (length(candidate_domains) > 0) {
 	push(dns_rules, {
 		action: 'route',
-		domain: [ node_server ],
+		domain: candidate_domains,
 		server: 'direct_dns'
 	});
 }
@@ -400,6 +602,15 @@ push(inbounds, {
 	listen_port: DNS_PORT
 });
 
+let all_outbounds = [];
+for (let ob in proxy_outbounds)
+	push(all_outbounds, ob);
+push(all_outbounds, {
+	type: 'direct',
+	tag: 'direct',
+	routing_mark: ROUTING_MARK
+});
+
 let sb_config = {
 	log: {
 		level: 'warn',
@@ -427,14 +638,7 @@ let sb_config = {
 		strategy: 'ipv4_only'
 	},
 	inbounds: inbounds,
-	outbounds: [
-		node_outbound,
-		{
-			type: 'direct',
-			tag: 'direct',
-			routing_mark: ROUTING_MARK
-		}
-	],
+	outbounds: all_outbounds,
 	route: {
 		default_domain_resolver: 'direct_dns',
 		rules: [
@@ -474,8 +678,8 @@ else {
 		push(bypass_elems, lan_ip);
 }
 push(bypass_elems, direct_dns);
-if (node_is_ip)
-	push(bypass_elems, node_server);
+for (let ip in candidate_ips)
+	push(bypass_elems, ip);
 
 let dedup_bypass = [];
 let seen_bypass = {};
@@ -557,11 +761,13 @@ if (is_global) {
 		'no-resolv',
 		sprintf('server=127.0.0.1#%d', DNS_PORT)
 	);
+	for (let d in candidate_domains)
+		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
 }
 else {
 	push(dm_lines, '# Generated by k2p_proxy (gfw/domain_list nftset mode)');
-	if (!node_is_ip && is_valid_domain(lc(node_server)))
-		push(dm_lines, sprintf('server=/%s/%s', lc(node_server), direct_dns));
+	for (let d in candidate_domains)
+		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
 	for (let d in domains) {
 		push(dm_lines, sprintf('server=/%s/127.0.0.1#%d', d, DNS_PORT));
 		push(dm_lines, sprintf('nftset=/%s/4#inet#k2p_proxy#proxy_v4', d));
@@ -575,6 +781,7 @@ write_strict(OUT_DIR + '/sing-box.json', sprintf('%.2J\n', sb_config), 384);
 write_strict(OUT_DIR + '/rules.nft', join('\n', nft_lines) + '\n', 384);
 write_strict(OUT_DIR + '/dnsmasq_conf.path', dnsmasq_conf_path + '\n', 384);
 write_strict(OUT_DIR + '/node_server.txt', node_server + '\n', 384);
+write_strict(OUT_DIR + '/node_servers.txt', (length(candidate_domains) > 0 ? join('\n', candidate_domains) + '\n' : ''), 384);
 write_strict(OUT_DIR + '/direct_dns.txt', direct_dns + '\n', 384);
 write_strict(OUT_DIR + '/udp_enabled.txt', (udp_enabled ? '1' : '0') + '\n', 384);
 write_strict(OUT_DIR + '/proxy_mode.txt', proxy_mode + '\n', 384);
@@ -582,8 +789,11 @@ write_strict(dnsmasq_conf_path, join('\n', dm_lines) + '\n', 420);
 
 printf('%.2J\n', {
 	code: 0,
-	node: node_id,
+	node: length(candidate_ids) > 0 ? candidate_ids[0] : node_id,
+	auto_failover: use_urltest,
+	candidate_count: length(candidate_ids),
 	server: node_server,
+	server_domains: length(candidate_domains),
 	server_is_ip: node_is_ip,
 	proxy_mode: proxy_mode,
 	udp_enabled: udp_enabled,

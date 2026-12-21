@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-k2p-panel 2.0.0\n"
+"Project-Id-Version: luci-app-k2p-panel 2.1.0\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -336,3 +336,84 @@ msgstr "无效的操作参数"
 
 msgid "Unknown action"
 msgstr "未知操作"
+
+msgid "Auto Failover (%d nodes)"
+msgstr "自动容灾择优（%d 个节点）"
+
+msgid "Auto Failover (%d/%d nodes)"
+msgstr "自动容灾择优（%d/%d 个节点）"
+
+msgid "Prefer"
+msgstr "优先"
+
+msgid "Subscription"
+msgstr "订阅更新"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "Manual"
+msgstr "手动"
+
+msgid "Never"
+msgstr "从未更新"
+
+msgid "Preferred / Active Node"
+msgstr "优先 / 当前节点"
+
+msgid "-- Auto (Fastest Available) --"
+msgstr "-- 自动（最快可用节点）--"
+
+msgid "Auto Failover (urltest)"
+msgstr "自动容灾择优（urltest）"
+
+msgid "Automatically probe candidate nodes and switch to the lowest-latency healthy route when the active node fails."
+msgstr "自动探测候选节点延迟，并在当前节点连接失败时切换至延迟最低的可用线路。"
+
+msgid "Failover Probe Interval"
+msgstr "测速探测间隔"
+
+msgid "Latency Tolerance (ms)"
+msgstr "延迟容差（毫秒）"
+
+msgid "Max Failover Nodes"
+msgstr "最多参与择优节点数"
+
+msgid "Limits concurrent probe memory usage on 128 MiB RAM routers."
+msgstr "限制并发探测占用的内存，适合 128 MiB 内存路由器。"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Saved Subscription URL"
+msgstr "已保存订阅地址"
+
+msgid "Used by scheduled auto-update and the Update Now button. Stored locally in /etc/config/k2p_proxy."
+msgstr "供定时自动更新及“立即更新已保存订阅”按钮使用，保存在本地 /etc/config/k2p_proxy。"
+
+msgid "Auto Update Subscription"
+msgstr "定时自动更新订阅"
+
+msgid "Uses built-in cron to refresh nodes periodically and reloads proxy only on success."
+msgstr "使用系统自带 cron 定时刷新节点，仅在拉取与导入成功后重载代理。"
+
+msgid "Update Interval (Hours)"
+msgstr "更新间隔（小时）"
+
+msgid "Saved Subscription Status"
+msgstr "已保存订阅状态"
+
+msgid "Update Saved Subscription Now"
+msgstr "立即更新已保存订阅"
+
+msgid "Subscription update already in progress"
+msgstr "订阅更新任务正在运行中"
+
+msgid "Subscription URL is empty"
+msgstr "未配置已保存的订阅地址"
+
+msgid "Failed to launch subscription updater"
+msgstr "无法启动订阅更新脚本"
+
+msgid "Invalid updater response"
+msgstr "订阅更新脚本返回格式异常"

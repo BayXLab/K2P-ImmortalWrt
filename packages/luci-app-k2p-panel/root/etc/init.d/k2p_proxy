@@ -57,35 +57,107 @@ cleanup_runtime() {
 }
 
 add_node_bypass_ip() {
-	local srv direct_dns ips ip
-	[ -f "${STATE_DIR}/node_server.txt" ] || return 0
-	srv="$(cat "${STATE_DIR}/node_server.txt")"
-	[ -n "$srv" ] || return 0
-	is_ipv4 "$srv" && return 0
-
+	local srv direct_dns ips ip src_file seen_count
 	direct_dns="223.5.5.5"
 	[ -f "${STATE_DIR}/direct_dns.txt" ] && direct_dns="$(cat "${STATE_DIR}/direct_dns.txt")"
 
-	ips="$(nslookup "$srv" "$direct_dns" 2>/dev/null | awk '
-		/^Name:/ { in_ans = 1; next }
-		in_ans && /^Address/ {
-			for (i = 2; i <= NF; i++) {
-				if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $i
-			}
-		}
-	' | sort -u || true)"
+	if [ -f "${STATE_DIR}/node_servers.txt" ]; then
+		src_file="${STATE_DIR}/node_servers.txt"
+	elif [ -f "${STATE_DIR}/node_server.txt" ]; then
+		src_file="${STATE_DIR}/node_server.txt"
+	else
+		return 0
+	fi
 
-	for ip in $ips; do
-		if [ "$ip" != "127.0.0.1" ] && [ "$ip" != "$direct_dns" ]; then
-			nft add element inet k2p_proxy bypass_v4 "{ $ip }" >/dev/null 2>&1 || true
+	seen_count=0
+	while IFS= read -r srv || [ -n "$srv" ]; do
+		[ -n "$srv" ] || continue
+		is_ipv4 "$srv" && continue
+		seen_count=$((seen_count + 1))
+		[ "$seen_count" -le 16 ] || break
+
+		ips="$(nslookup "$srv" "$direct_dns" 2>/dev/null | awk '
+			/^Name:/ { in_ans = 1; next }
+			in_ans && /^Address/ {
+				for (i = 2; i <= NF; i++) {
+					if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) print $i
+				}
+			}
+		' | sort -u || true)"
+
+		for ip in $ips; do
+			if [ "$ip" != "127.0.0.1" ] && [ "$ip" != "$direct_dns" ]; then
+				nft add element inet k2p_proxy bypass_v4 "{ $ip }" >/dev/null 2>&1 || true
+			fi
+		done
+	done < "$src_file"
+}
+
+sync_cron() {
+	local auto sub_url hours cron_file marker desired tmp_file days changed
+	cron_file="/etc/crontabs/root"
+	marker="# k2p_proxy_sub_update"
+	config_get_bool auto global sub_auto_update 0
+	config_get sub_url global sub_url ""
+	config_get hours global sub_interval_hours 24
+
+	case "$hours" in
+		''|*[!0-9]*) hours=24 ;;
+	esac
+	[ "$hours" -lt 1 ] && hours=1
+	[ "$hours" -gt 168 ] && hours=168
+
+	desired=""
+	if [ "$auto" -eq 1 ] && [ -n "$sub_url" ]; then
+		if [ "$hours" -lt 24 ]; then
+			desired="17 */${hours} * * * /usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc >/dev/null 2>&1 ${marker}"
+		elif [ "$hours" -eq 24 ]; then
+			desired="17 4 * * * /usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc >/dev/null 2>&1 ${marker}"
+		else
+			days=$(( (hours + 23) / 24 ))
+			desired="17 4 */${days} * * /usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc >/dev/null 2>&1 ${marker}"
 		fi
-	done
+	fi
+
+	mkdir -p /etc/crontabs
+	tmp_file="${cron_file}.k2p_tmp"
+	if [ -f "$cron_file" ]; then
+		grep -vF "$marker" "$cron_file" > "$tmp_file" || true
+	else
+		: > "$tmp_file"
+	fi
+	if [ -n "$desired" ]; then
+		printf '%s\n' "$desired" >> "$tmp_file"
+	fi
+
+	changed=0
+	if [ -f "$cron_file" ]; then
+		if ! cmp -s "$cron_file" "$tmp_file"; then
+			changed=1
+		fi
+	elif [ -s "$tmp_file" ]; then
+		changed=1
+	fi
+
+	if [ "$changed" -eq 1 ]; then
+		mv -f "$tmp_file" "$cron_file"
+		chmod 0600 "$cron_file"
+		if [ -x /etc/init.d/cron ]; then
+			if [ -n "$desired" ]; then
+				/etc/init.d/cron enable >/dev/null 2>&1 || true
+			fi
+			/etc/init.d/cron restart >/dev/null 2>&1 || true
+		fi
+	else
+		rm -f "$tmp_file"
+	fi
 }
 
 start_service() {
 	local enabled udp_enabled
 
 	config_load k2p_proxy
+	sync_cron
 	config_get_bool enabled global enabled 0
 	if [ "$enabled" -ne 1 ]; then
 		cleanup_runtime

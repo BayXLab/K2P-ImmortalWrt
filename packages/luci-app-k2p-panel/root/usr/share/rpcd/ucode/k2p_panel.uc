@@ -161,6 +161,17 @@ const methods = {
 			const proc = scan_processes();
 
 			const active_node = type(p_cfg.node) == 'string' ? p_cfg.node : '';
+			const auto_failover = parse_bool(p_cfg.auto_failover ?? '1');
+			const sub_auto_update = parse_bool(p_cfg.sub_auto_update ?? '0');
+			const sub_last_update = type(p_cfg.sub_last_update) == 'string' ? p_cfg.sub_last_update : '';
+			const sub_last_status = type(p_cfg.sub_last_status) == 'string' ? p_cfg.sub_last_status : '';
+			let node_count = 0;
+			uci.foreach('k2p_proxy', 'node', function() {
+				node_count++;
+			});
+			const max_s = trim('' + (p_cfg.failover_max_nodes ?? '12'));
+			const max_nodes = match(max_s, /^[0-9]+$/) ? int(max_s) : 12;
+			const failover_pool_count = (max_nodes > 0 && max_nodes < node_count) ? max_nodes : node_count;
 			let active_node_remark = '';
 			if (length(active_node)) {
 				const n_cfg = uci.get_all('k2p_proxy', active_node);
@@ -193,7 +204,13 @@ const methods = {
 				proxy_enabled: parse_bool(p_cfg.enabled),
 				proxy_mode: type(p_cfg.proxy_mode) == 'string' ? p_cfg.proxy_mode : 'gfw',
 				active_node: active_node,
-				active_node_remark: active_node_remark
+				active_node_remark: active_node_remark,
+				auto_failover: auto_failover,
+				node_count: node_count,
+				failover_pool_count: failover_pool_count,
+				sub_auto_update: sub_auto_update,
+				sub_last_update: sub_last_update,
+				sub_last_status: sub_last_status
 			};
 		}
 	},
@@ -331,6 +348,66 @@ const methods = {
 			const res = run_import_file(tmp.path);
 			unlink(tmp.path);
 			return res;
+		}
+	},
+
+	update_sub: {
+		args: { url: 'string' },
+		call: function(req) {
+			let url_tmp = '';
+			if (type(req.args?.url) == 'string' && length(trim(req.args.url)) > 0) {
+				const url = trim(req.args.url);
+				if (!is_valid_http_url(url))
+					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Only http:// and https:// URLs are allowed' };
+				const ts = clock(true);
+				const base = ts ? `${ts[0]}_${ts[1]}` : `${time()}`;
+				url_tmp = `/tmp/k2p_url_${base}.txt`;
+				const ufd = open(url_tmp, 'wx', 0600);
+				if (!ufd)
+					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to create temp file' };
+				const ok_w = ufd.write(url) != null;
+				const ok_f = ufd.flush();
+				const ok_c = ufd.close();
+				if (!ok_w || !ok_f || !ok_c) {
+					unlink(url_tmp);
+					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to write temp file' };
+				}
+			}
+
+			const cmd = length(url_tmp)
+				? `/usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc --url-file ${url_tmp} 2>/dev/null`
+				: `/usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc 2>/dev/null`;
+			const fd = popen(cmd, 'r');
+			if (!fd) {
+				if (length(url_tmp))
+					unlink(url_tmp);
+				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to launch subscription updater' };
+			}
+
+			const raw = trim(fd.read('all') ?? '');
+			fd.close();
+			if (length(url_tmp))
+				unlink(url_tmp);
+
+			let parsed = null;
+			try {
+				parsed = json(raw);
+			}
+			catch (e) {
+				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
+			}
+			if (type(parsed) != 'object')
+				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
+
+			const code = (type(parsed.code) == 'int') ? parsed.code : 1;
+			return {
+				code: code,
+				imported: int(parsed.imported) || 0,
+				skipped: int(parsed.skipped) || 0,
+				active_node_cleared: parsed.active_node_cleared == true,
+				reloaded: parsed.reloaded == true,
+				message: type(parsed.message) == 'string' ? parsed.message : (code === 0 ? '' : 'Import failed')
+			};
 		}
 	}
 };

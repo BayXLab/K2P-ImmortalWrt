@@ -74,6 +74,30 @@ function formatProxyMode(data) {
 	return label;
 }
 
+function formatActiveNode(data) {
+	var auto = Number(data.auto_failover) === 1;
+	var count = Number(data.failover_pool_count != null ? data.failover_pool_count : data.node_count) || 0;
+	var total = Number(data.node_count) || count;
+	var remark = data.active_node_remark || '';
+	if (auto && total >= 2) {
+		var label = (count < total)
+			? _('Auto Failover (%d/%d nodes)').format(count, total)
+			: _('Auto Failover (%d nodes)').format(total);
+		return remark ? label + ' · ' + _('Prefer') + ': ' + remark : label;
+	}
+	return remark || '-';
+}
+
+function formatSubStatus(data) {
+	var mode = Number(data.sub_auto_update) === 1 ? _('Auto') : _('Manual');
+	var ts = data.sub_last_update || '';
+	var st = data.sub_last_status || '';
+	if (!ts && !st)
+		return mode;
+	var detail = ts ? ts + (st ? ' (' + _(st) + ')' : '') : _(st);
+	return detail + ' · ' + mode;
+}
+
 function renderStatusTable(data) {
 	var memTotal = data.mem_total_kb || 0;
 	var memAvail = data.mem_avail_kb || 0;
@@ -83,8 +107,9 @@ function renderStatusTable(data) {
 		[_('Custom Note'), data.custom_note || '-'],
 		[_('Service Enabled'), Number(data.enabled) === 1 ? _('Enabled') : _('Disabled')],
 		[_('Proxy Core Status'), renderProxyStatus(data)],
-		[_('Active Node'), data.active_node_remark || '-'],
+		[_('Active Node'), formatActiveNode(data)],
 		[_('Proxy Mode'), formatProxyMode(data)],
+		[_('Subscription'), formatSubStatus(data)],
 		[_('System Uptime'), formatUptime(data.uptime)],
 		[_('Load Average'), data.load_avg || '-'],
 		[_('Memory (Used / Total)'), formatMiB(memUsed) + ' / ' + formatMiB(memTotal) + ' (' + _('Avail') + ': ' + formatMiB(memAvail) + ')'],

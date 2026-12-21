@@ -19,6 +19,13 @@ var callImportUrl = rpc.declare({
 	expect: {}
 });
 
+var callUpdateSub = rpc.declare({
+	object: 'luci.k2p_panel',
+	method: 'update_sub',
+	params: ['url'],
+	expect: {}
+});
+
 function showImportResult(res) {
 	var ok = res && res.code === 0;
 	if (ok) {
@@ -26,6 +33,8 @@ function showImportResult(res) {
 			Number(res.imported) || 0,
 			Number(res.skipped) || 0
 		);
+		if (res.reloaded === true)
+			text += ' · ' + _('Proxy service reloaded');
 		ui.addNotification(null, E('p', {}, text), 'info');
 		if (res.active_node_cleared === true) {
 			ui.addNotification(null, E('p', {}, _('Previous active node was removed, please re-select a node')), 'warning');
@@ -84,6 +93,21 @@ return view.extend({
 		});
 	},
 
+	handleUpdateSavedSub: function(ev) {
+		var btn = ev && ev.currentTarget;
+		if (btn) btn.disabled = true;
+
+		return callUpdateSub('').then(function(res) {
+			if (showImportResult(res)) {
+				window.setTimeout(function() { window.location.reload(); }, res.active_node_cleared === true ? 2500 : 1000);
+			}
+		}).catch(function(err) {
+			ui.addNotification(null, E('p', {}, String(err)), 'error');
+		}).then(function() {
+			if (btn) btn.disabled = false;
+		});
+	},
+
 	render: function() {
 		var m, s, o;
 
@@ -99,14 +123,65 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.option(form.ListValue, 'node', _('Active Node'));
-		o.value('', _('-- Select Node --'));
+		o = s.option(form.ListValue, 'node', _('Preferred / Active Node'));
+		o.value('', _('-- Auto (Fastest Available) --'));
 		uci.sections('k2p_proxy', 'node', function(sec) {
 			var label = '[' + (sec.protocol || '?') + '] ' + (sec.remarks || sec.server || sec['.name']);
 			o.value(sec['.name'], label);
 		});
 		o.default = '';
 		o.rmempty = true;
+
+		o = s.option(form.Flag, 'auto_failover', _('Auto Failover (urltest)'),
+			_('Automatically probe candidate nodes and switch to the lowest-latency healthy route when the active node fails.'));
+		o.default = '1';
+		o.rmempty = false;
+
+		o = s.option(form.ListValue, 'failover_interval', _('Failover Probe Interval'));
+		o.value('3m', '3 min');
+		o.value('5m', '5 min');
+		o.value('10m', '10 min');
+		o.value('15m', '15 min');
+		o.value('30m', '30 min');
+		o.default = '5m';
+		o.depends('auto_failover', '1');
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'failover_tolerance', _('Latency Tolerance (ms)'));
+		o.datatype = 'and(uinteger,range(0,1000))';
+		o.default = '50';
+		o.depends('auto_failover', '1');
+		o.rmempty = false;
+
+		o = s.option(form.ListValue, 'failover_max_nodes', _('Max Failover Nodes'),
+			_('Limits concurrent probe memory usage on 128 MiB RAM routers.'));
+		o.value('6', '6');
+		o.value('12', '12');
+		o.value('16', '16');
+		o.value('24', '24');
+		o.value('32', '32');
+		o.value('0', _('All'));
+		o.default = '12';
+		o.depends('auto_failover', '1');
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'sub_url', _('Saved Subscription URL'),
+			_('Used by scheduled auto-update and the Update Now button. Stored locally in /etc/config/k2p_proxy.'));
+		o.password = true;
+		o.maxlength = 2048;
+		o.placeholder = 'https://example.com/sub.yaml';
+		o.rmempty = true;
+
+		o = s.option(form.Flag, 'sub_auto_update', _('Auto Update Subscription'),
+			_('Uses built-in cron to refresh nodes periodically and reloads proxy only on success.'));
+		o.default = '0';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'sub_interval_hours', _('Update Interval (Hours)'));
+		o.datatype = 'and(uinteger,range(1,168))';
+		o.default = '24';
+		o.depends('sub_auto_update', '1');
+		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'proxy_mode', _('Proxy Mode'));
 		o.value('gfw', _('Domain List (GFW / Direct CN)'));
@@ -280,10 +355,26 @@ return view.extend({
 			'placeholder': 'https://example.com/sub.yaml'
 		});
 
+		var lastUpdate = uci.get('k2p_proxy', 'global', 'sub_last_update') || '';
+		var lastStatus = uci.get('k2p_proxy', 'global', 'sub_last_status') || '';
+		var savedSubStatus = lastUpdate
+			? lastUpdate + (lastStatus ? ' (' + _(lastStatus) + ')' : '')
+			: (lastStatus ? _(lastStatus) : _('Never'));
+
 		var importSection = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('Import Clash Nodes')),
 			E('div', { 'class': 'cbi-section-descr' },
 				_('Replaces previously imported nodes without affecting manually added nodes.')),
+			E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, _('Saved Subscription Status')),
+				E('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;' }, [
+					E('span', {}, savedSubStatus),
+					E('button', {
+						'class': 'btn cbi-button cbi-button-apply',
+						'click': ui.createHandlerFn(this, 'handleUpdateSavedSub')
+					}, _('Update Saved Subscription Now'))
+				])
+			]),
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, _('Paste Clash YAML')),
 				E('div', { 'class': 'cbi-value-field' }, [
