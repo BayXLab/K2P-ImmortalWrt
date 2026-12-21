@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-k2p-panel 2.1.1\n"
+"Project-Id-Version: luci-app-k2p-panel 2.2.0\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -66,6 +66,9 @@ msgstr "代理模式"
 
 msgid "Domain List (GFW / Direct CN)"
 msgstr "域名分流（代理列表 / 国内直连）"
+
+msgid "Bypass Mainland China (All Overseas)"
+msgstr "绕过大陆（国内直连 / 海外全走代理）"
 
 msgid "Global Proxy"
 msgstr "全局代理"

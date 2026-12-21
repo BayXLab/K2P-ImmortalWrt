@@ -169,8 +169,8 @@ const methods = {
 			uci.foreach('k2p_proxy', 'node', function() {
 				node_count++;
 			});
-			const max_s = trim('' + (p_cfg.failover_max_nodes ?? '12'));
-			const max_nodes = match(max_s, /^[0-9]+$/) ? int(max_s) : 12;
+			const max_s = trim('' + (p_cfg.failover_max_nodes ?? '6'));
+			const max_nodes = match(max_s, /^[0-9]+$/) ? int(max_s) : 6;
 			const failover_pool_count = (max_nodes > 0 && max_nodes < node_count) ? max_nodes : node_count;
 			let active_node_remark = '';
 			if (length(active_node)) {

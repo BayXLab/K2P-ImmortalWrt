@@ -138,12 +138,14 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'failover_interval', _('Failover Probe Interval'));
+		o.value('1m', '1 min');
+		o.value('2m', '2 min');
 		o.value('3m', '3 min');
 		o.value('5m', '5 min');
 		o.value('10m', '10 min');
 		o.value('15m', '15 min');
 		o.value('30m', '30 min');
-		o.default = '5m';
+		o.default = '2m';
 		o.depends('auto_failover', '1');
 		o.rmempty = false;
 
@@ -161,7 +163,7 @@ return view.extend({
 		o.value('24', '24');
 		o.value('32', '32');
 		o.value('0', _('All'));
-		o.default = '12';
+		o.default = '6';
 		o.depends('auto_failover', '1');
 		o.rmempty = false;
 
@@ -184,9 +186,10 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'proxy_mode', _('Proxy Mode'));
+		o.value('chnroute', _('Bypass Mainland China (All Overseas)'));
 		o.value('gfw', _('Domain List (GFW / Direct CN)'));
 		o.value('global', _('Global Proxy'));
-		o.default = 'gfw';
+		o.default = 'chnroute';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'direct_dns', _('Direct DNS'));

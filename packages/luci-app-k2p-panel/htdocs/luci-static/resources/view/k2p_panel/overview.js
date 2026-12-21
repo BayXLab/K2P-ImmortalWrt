@@ -63,6 +63,8 @@ function formatProxyMode(data) {
 	var label;
 	if (mode === 'global')
 		label = _('Global Proxy');
+	else if (mode === 'chnroute')
+		label = _('Bypass Mainland China (All Overseas)');
 	else if (mode === 'gfw' || mode === 'domain_list')
 		label = _('Domain List (GFW / Direct CN)');
 	else

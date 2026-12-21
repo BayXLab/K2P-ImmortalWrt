@@ -8,13 +8,32 @@ import { cursor } from 'uci';
 
 const OUT_DIR = '/var/etc/k2p_proxy';
 const CUSTOM_DOMAINS_FILE = '/etc/k2p_proxy/proxy_domains.txt';
+const CN_V4_GZ_FILE = '/etc/k2p_proxy/cn_v4.txt.gz';
+const CN_V4_NFT_FILE = '/var/etc/k2p_proxy/cn_v4.nft';
 const PROXY_PORT = 1041;
 const DNS_PORT = 15353;
 const ROUTING_MARK = 255;
 const DEFAULT_PROBE_URL = 'https://www.gstatic.com/generate_204';
-const DEFAULT_FAILOVER_INTERVAL = '5m';
+const DEFAULT_FAILOVER_INTERVAL = '2m';
 const DEFAULT_FAILOVER_TOLERANCE = 50;
-const DEFAULT_FAILOVER_MAX_NODES = 12;
+const DEFAULT_FAILOVER_MAX_NODES = 6;
+
+// Source for cn_v4.txt.gz: 17mon/china_ip_list (7456 merged China IPv4 CIDRs)
+const CN_DIRECT_DOMAINS = [
+	'cn', 'baidu.com', 'bdimg.com', 'bdstatic.com', 'baidubce.com',
+	'qq.com', 'gtimg.cn', 'qpic.cn', 'wechat.com', 'wx.qq.com',
+	'taobao.com', 'tmall.com', 'alicdn.com', 'alipay.com', 'aliyun.com',
+	'aliyuncs.com', '1688.com', 'tbcache.com', 'jd.com', '360buyimg.com',
+	'bilibili.com', 'hdslb.com', 'bilivideo.com', 'b23.tv', 'douyin.com',
+	'bytedance.com', 'byteimg.com', 'toutiao.com', 'ixigua.com',
+	'xiaohongshu.com', 'xhscdn.com', 'zhihu.com', 'zhimg.com',
+	'weibo.com', 'sinaimg.cn', 'sina.com.cn', '163.com', '126.com',
+	'126.net', 'netease.com', 'meituan.com', 'dianping.com',
+	'pinduoduo.com', 'yangkeduo.com', 'ctrip.com', 'mi.com', 'xiaomi.com',
+	'huawei.com', 'vmall.com', 'iqiyi.com', 'youku.com', 'mgtv.com',
+	'kuaishou.com', 'csdn.net', 'gitee.com', 'sohu.com', 'sogou.com',
+	'amap.com', 'autonavi.com', 'dingtalk.com', 'wps.cn', 'xunlei.com'
+];
 
 const DEFAULT_PROXY_DOMAINS = [
 	'google.com', 'googleapis.com', 'gstatic.com', 'googlevideo.com',
@@ -463,8 +482,8 @@ else if (!auto_failover) {
 	fail('no active node selected in k2p_proxy.global.node');
 }
 
-let proxy_mode = lc(str_val(global.proxy_mode, 'gfw'));
-if (proxy_mode != 'global' && proxy_mode != 'gfw' && proxy_mode != 'domain_list')
+let proxy_mode = lc(str_val(global.proxy_mode, 'chnroute'));
+if (proxy_mode != 'global' && proxy_mode != 'gfw' && proxy_mode != 'domain_list' && proxy_mode != 'chnroute')
 	fail(sprintf('invalid proxy_mode: %s', proxy_mode));
 
 let direct_dns = str_val(global.direct_dns, '223.5.5.5');
@@ -477,6 +496,8 @@ if (!is_ipv4(remote_dns))
 let udp_enabled = (str_val(global.udp_enabled, '1') == '1');
 let bypass_lan = (str_val(global.bypass_lan, '1') == '1');
 let is_global = (proxy_mode == 'global');
+let is_chnroute = (proxy_mode == 'chnroute');
+let use_proxy_set = (!is_global && !is_chnroute);
 
 let proxy_outbounds = [];
 let candidate_ids = [];
@@ -559,7 +580,7 @@ let node_server = length(candidate_domains) > 0
 	? candidate_domains[0]
 	: (length(candidate_ips) > 0 ? candidate_ips[0] : '');
 let node_is_ip = (length(candidate_domains) == 0 && length(candidate_ips) > 0);
-let domains = is_global ? [] : load_proxy_domains();
+let domains = use_proxy_set ? load_proxy_domains() : [];
 
 // Build sing-box 1.14.x config
 let dns_rules = [];
@@ -570,7 +591,14 @@ if (length(candidate_domains) > 0) {
 		server: 'direct_dns'
 	});
 }
-if (!is_global) {
+if (is_chnroute) {
+	push(dns_rules, {
+		action: 'route',
+		domain_suffix: CN_DIRECT_DOMAINS,
+		server: 'direct_dns'
+	});
+}
+else if (use_proxy_set) {
 	push(dns_rules, {
 		action: 'route',
 		domain_suffix: domains,
@@ -634,7 +662,7 @@ let sb_config = {
 			}
 		],
 		rules: dns_rules,
-		final: is_global ? 'remote_dns' : 'direct_dns',
+		final: (is_global || is_chnroute) ? 'remote_dns' : 'direct_dns',
 		strategy: 'ipv4_only'
 	},
 	inbounds: inbounds,
@@ -645,6 +673,11 @@ let sb_config = {
 			{
 				inbound: [ 'dns_in' ],
 				action: 'hijack-dns'
+			},
+			{
+				inbound: udp_enabled ? [ 'redirect_tcp', 'tproxy_udp' ] : [ 'redirect_tcp' ],
+				action: 'sniff',
+				timeout: '300ms'
 			},
 			{
 				ip_is_private: true,
@@ -690,12 +723,12 @@ for (let e in bypass_elems) {
 	}
 }
 
-let tcp_action = is_global
-	? sprintf('meta l4proto tcp redirect to :%d', PROXY_PORT)
-	: sprintf('ip daddr @proxy_v4 meta l4proto tcp redirect to :%d', PROXY_PORT);
-let udp_action = is_global
-	? sprintf('meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT)
-	: sprintf('ip daddr @proxy_v4 meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT);
+let tcp_action = use_proxy_set
+	? sprintf('ip daddr @proxy_v4 meta l4proto tcp redirect to :%d', PROXY_PORT)
+	: sprintf('meta l4proto tcp redirect to :%d', PROXY_PORT);
+let udp_action = use_proxy_set
+	? sprintf('ip daddr @proxy_v4 meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT)
+	: sprintf('meta l4proto udp tproxy ip to 127.0.0.1:%d meta mark set 0x1 accept', PROXY_PORT);
 
 let nft_lines = [
 	'table inet k2p_proxy {',
@@ -706,7 +739,10 @@ let nft_lines = [
 	sprintf('\t\telements = { %s }', join(', ', dedup_bypass)),
 	'\t}'
 ];
-if (!is_global) {
+if (is_chnroute) {
+	push(nft_lines, sprintf('\tinclude "%s"', CN_V4_NFT_FILE));
+}
+if (use_proxy_set) {
 	push(nft_lines,
 		'\tset proxy_v4 {',
 		'\t\ttype ipv4_addr',
@@ -715,13 +751,18 @@ if (!is_global) {
 		'\t}'
 	);
 }
+let cn_return_line = is_chnroute ? '\t\tip daddr @cn_v4 return' : null;
 push(nft_lines,
 	'\tchain prerouting_tcp {',
 	'\t\ttype nat hook prerouting priority dstnat - 5; policy accept;',
 	'\t\tmeta nfproto != ipv4 return',
 	'\t\tiifname != "br-lan" return',
 	'\t\tmeta mark & 0xff == 0xff return',
-	'\t\tip daddr @bypass_v4 return',
+	'\t\tip daddr @bypass_v4 return'
+);
+if (cn_return_line)
+	push(nft_lines, cn_return_line);
+push(nft_lines,
 	'\t\ttcp dport 53 return',
 	'\t\t' + tcp_action,
 	'\t}'
@@ -733,7 +774,11 @@ if (udp_enabled) {
 		'\t\tmeta nfproto != ipv4 return',
 		'\t\tiifname != "br-lan" return',
 		'\t\tmeta mark & 0xff == 0xff return',
-		'\t\tip daddr @bypass_v4 return',
+		'\t\tip daddr @bypass_v4 return'
+	);
+	if (cn_return_line)
+		push(nft_lines, cn_return_line);
+	push(nft_lines,
 		'\t\tudp dport { 53, 67, 68 } return',
 		'\t\t' + udp_action,
 		'\t}'
@@ -744,7 +789,11 @@ push(nft_lines,
 	'\t\ttype nat hook output priority -100; policy accept;',
 	'\t\tmeta nfproto != ipv4 return',
 	'\t\tmeta mark & 0xff == 0xff return',
-	'\t\tip daddr @bypass_v4 return',
+	'\t\tip daddr @bypass_v4 return'
+);
+if (cn_return_line)
+	push(nft_lines, cn_return_line);
+push(nft_lines,
 	'\t\ttcp dport 53 return',
 	'\t\t' + tcp_action,
 	'\t}',
@@ -764,6 +813,17 @@ if (is_global) {
 	for (let d in candidate_domains)
 		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
 }
+else if (is_chnroute) {
+	push(dm_lines,
+		'# Generated by k2p_proxy (chnroute: direct CN / proxy all overseas)',
+		'no-resolv',
+		sprintf('server=127.0.0.1#%d', DNS_PORT)
+	);
+	for (let d in candidate_domains)
+		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
+	for (let d in CN_DIRECT_DOMAINS)
+		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
+}
 else {
 	push(dm_lines, '# Generated by k2p_proxy (gfw/domain_list nftset mode)');
 	for (let d in candidate_domains)
@@ -776,6 +836,12 @@ else {
 
 ensure_dir(OUT_DIR, 448);
 ensure_dir(dnsmasq_dir, 493);
+
+if (is_chnroute) {
+	let st = fs.stat(CN_V4_GZ_FILE);
+	if (!st || st.type != 'file')
+		fail(sprintf('missing China IPv4 list: %s', CN_V4_GZ_FILE));
+}
 
 write_strict(OUT_DIR + '/sing-box.json', sprintf('%.2J\n', sb_config), 384);
 write_strict(OUT_DIR + '/rules.nft', join('\n', nft_lines) + '\n', 384);

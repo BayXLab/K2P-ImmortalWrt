@@ -182,6 +182,22 @@ start_service() {
 		return 1
 	fi
 
+	if [ "$(cat "${STATE_DIR}/proxy_mode.txt" 2>/dev/null || true)" = "chnroute" ]; then
+		if [ ! -f /etc/k2p_proxy/cn_v4.txt.gz ]; then
+			logger -t k2p_proxy -- "missing /etc/k2p_proxy/cn_v4.txt.gz for chnroute mode"
+			cleanup_runtime
+			return 1
+		fi
+		{
+			printf 'set cn_v4 {\n\ttype ipv4_addr\n\tflags interval\n\tauto-merge\n\telements = {\n'
+			gzip -dc /etc/k2p_proxy/cn_v4.txt.gz | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ { printf "\t\t%s,\n", $1 }'
+			printf '\t}\n}\n'
+		} > "${STATE_DIR}/cn_v4.nft"
+		chmod 600 "${STATE_DIR}/cn_v4.nft"
+	else
+		rm -f "${STATE_DIR}/cn_v4.nft"
+	fi
+
 	if ! "$SB_BIN" check -c "$SB_CONF"; then
 		logger -t k2p_proxy -- "sing-box config check failed for ${SB_CONF}"
 		cleanup_runtime

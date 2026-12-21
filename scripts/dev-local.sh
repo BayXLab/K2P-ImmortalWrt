@@ -62,9 +62,9 @@ case "$CMD" in
 
         echo "==> 正在热更新 luci-app-k2p-panel (含 k2p_proxy) 到 root@${SSH_HOST} ..."
         if [ -f "$RPCD_UC" ]; then
-            ssh "root@${SSH_HOST}" "mkdir -p /www/luci-static/resources/view /usr/share/rpcd/ucode /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/share/k2p_proxy /etc/init.d /etc/config"
+            ssh "root@${SSH_HOST}" "mkdir -p /www/luci-static/resources/view /usr/share/rpcd/ucode /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/share/k2p_proxy /etc/k2p_proxy /etc/init.d /etc/config"
         elif [ -f "$RPCD_SH" ]; then
-            ssh "root@${SSH_HOST}" "mkdir -p /www/luci-static/resources/view /usr/libexec/rpcd /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/share/k2p_proxy /etc/init.d /etc/config"
+            ssh "root@${SSH_HOST}" "mkdir -p /www/luci-static/resources/view /usr/libexec/rpcd /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/share/k2p_proxy /etc/k2p_proxy /etc/init.d /etc/config"
         else
             echo "ERROR: 未找到 RPCD 后端脚本（期望 $RPCD_UC 或 $RPCD_SH）" >&2
             exit 1
@@ -78,6 +78,9 @@ case "$CMD" in
         scp -O "$PKG_DIR/root/usr/share/k2p_proxy/gen_config.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
         scp -O "$PKG_DIR/root/usr/share/k2p_proxy/import_clash.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
         scp -O "$PKG_DIR/root/usr/share/k2p_proxy/update_sub.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
+        if [ -f "$PKG_DIR/root/etc/k2p_proxy/cn_v4.txt.gz" ]; then
+            scp -O "$PKG_DIR/root/etc/k2p_proxy/cn_v4.txt.gz" "root@${SCP_HOST}:/etc/k2p_proxy/"
+        fi
 
         if [ -f "$PKG_DIR/root/etc/config/k2p_proxy" ]; then
             if ! ssh "root@${SSH_HOST}" "[ -f /etc/config/k2p_proxy ]"; then
