@@ -566,37 +566,42 @@ ctx.foreach('k2p_proxy', 'node', function(s) {
 for (let sid in to_delete)
 	ctx.delete('k2p_proxy', sid);
 
-let restored_node_id = '';
-let first_new_id = '';
 for (let n in valid_nodes) {
 	let sid = ctx.add('k2p_proxy', 'node');
-	if (first_new_id == '')
-		first_new_id = sid;
 	for (let k in keys(n))
 		ctx.set('k2p_proxy', sid, k, n[k]);
-	if (prev_was_imported && restored_node_id == '') {
-		if (prev_remark != '' && n.remarks == prev_remark)
-			restored_node_id = sid;
-		else if (prev_addr != '' && sprintf('%s:%s', n.server, n.port) == prev_addr)
-			restored_node_id = sid;
-	}
-}
-
-let active_node_cleared = false;
-let msg = sprintf('Imported %d nodes (skipped %d)', length(valid_nodes), skipped);
-if (prev_was_imported) {
-	if (restored_node_id != '') {
-		ctx.set('k2p_proxy', 'global', 'node', restored_node_id);
-	}
-	else {
-		ctx.set('k2p_proxy', 'global', 'node', '');
-		active_node_cleared = true;
-		msg = 'Previous active node was removed, please re-select a node';
-	}
 }
 
 if (!ctx.commit('k2p_proxy'))
 	fail('Failed to commit k2p_proxy config');
+
+// Re-open committed config so anonymous section IDs reflect post-delete/commit offsets
+let active_node_cleared = false;
+let msg = sprintf('Imported %d nodes (skipped %d)', length(valid_nodes), skipped);
+if (prev_was_imported) {
+	let ctx2 = cursor();
+	let by_remark = '';
+	let by_addr = '';
+	ctx2.foreach('k2p_proxy', 'node', function(s) {
+		if (s.imported != '1')
+			return;
+		if (by_remark == '' && prev_remark != '' && trim('' + (s.remarks ?? '')) == prev_remark)
+			by_remark = s['.name'];
+		if (by_addr == '' && prev_addr != '' && sprintf('%s:%s', trim('' + (s.server ?? '')), trim('' + (s.port ?? ''))) == prev_addr)
+			by_addr = s['.name'];
+	});
+	let restored_id = (by_remark != '') ? by_remark : by_addr;
+	if (restored_id != '') {
+		ctx2.set('k2p_proxy', 'global', 'node', restored_id);
+	}
+	else {
+		ctx2.set('k2p_proxy', 'global', 'node', '');
+		active_node_cleared = true;
+		msg = 'Previous active node was removed, please re-select a node';
+	}
+	if (!ctx2.commit('k2p_proxy'))
+		fail('Failed to commit k2p_proxy config');
+}
 
 out_json({
 	code: 0,

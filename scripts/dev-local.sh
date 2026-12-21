@@ -77,6 +77,7 @@ case "$CMD" in
         scp -O "$PKG_DIR/root/etc/init.d/k2p_proxy" "root@${SCP_HOST}:/etc/init.d/"
         scp -O "$PKG_DIR/root/usr/share/k2p_proxy/gen_config.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
         scp -O "$PKG_DIR/root/usr/share/k2p_proxy/import_clash.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
+        scp -O "$PKG_DIR/root/usr/share/k2p_proxy/update_sub.uc" "root@${SCP_HOST}:/usr/share/k2p_proxy/"
 
         if [ -f "$PKG_DIR/root/etc/config/k2p_proxy" ]; then
             if ! ssh "root@${SSH_HOST}" "[ -f /etc/config/k2p_proxy ]"; then

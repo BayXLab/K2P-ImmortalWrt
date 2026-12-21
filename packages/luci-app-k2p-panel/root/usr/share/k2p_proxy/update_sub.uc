@@ -140,7 +140,7 @@ if (!tmp_fd)
 	finish(1, 0, 0, false, 'Failed to create temp file', false, true);
 
 let q_url = sprintf("'%s'", replace(url, /'/g, "'\\''"));
-let dl = fs.popen(sprintf('/bin/uclient-fetch -q -T 15 -O - %s 2>/dev/null', q_url), 'r');
+let dl = fs.popen(sprintf("/bin/uclient-fetch -q -T 15 -U 'clash-verge/v2.0.0' -O - %s 2>/dev/null", q_url), 'r');
 if (!dl) {
 	tmp_fd.close();
 	fs.unlink(tmp_path);

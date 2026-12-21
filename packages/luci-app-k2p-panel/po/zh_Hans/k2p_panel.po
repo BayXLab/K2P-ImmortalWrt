@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-k2p-panel 2.1.0\n"
+"Project-Id-Version: luci-app-k2p-panel 2.1.1\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -214,6 +214,9 @@ msgstr "粘贴 Clash YAML"
 msgid "Import YAML"
 msgstr "导入 YAML"
 
+msgid "One-time Subscription URL"
+msgstr "一次性订阅地址（不保存）"
+
 msgid "Subscription URL"
 msgstr "订阅地址"
 
@@ -355,7 +358,7 @@ msgstr "自动"
 msgid "Manual"
 msgstr "手动"
 
-msgid "Never"
+msgid "Never updated"
 msgstr "从未更新"
 
 msgid "Preferred / Active Node"

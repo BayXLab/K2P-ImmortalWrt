@@ -359,7 +359,7 @@ return view.extend({
 		var lastStatus = uci.get('k2p_proxy', 'global', 'sub_last_status') || '';
 		var savedSubStatus = lastUpdate
 			? lastUpdate + (lastStatus ? ' (' + _(lastStatus) + ')' : '')
-			: (lastStatus ? _(lastStatus) : _('Never'));
+			: (lastStatus ? _(lastStatus) : _('Never updated'));
 
 		var importSection = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('Import Clash Nodes')),
@@ -388,7 +388,7 @@ return view.extend({
 				])
 			]),
 			E('div', { 'class': 'cbi-value' }, [
-				E('label', { 'class': 'cbi-value-title' }, _('Subscription URL')),
+				E('label', { 'class': 'cbi-value-title' }, _('One-time Subscription URL')),
 				E('div', { 'class': 'cbi-value-field', 'style': 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [
 					urlInput,
 					E('button', {

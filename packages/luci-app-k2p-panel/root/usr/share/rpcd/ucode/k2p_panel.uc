@@ -299,7 +299,7 @@ const methods = {
 				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Failed to create temp file' };
 
 			const q_url = `'${replace(url, /'/g, "'\\''")}'`;
-			const dl = popen(`/bin/uclient-fetch -q -T 15 -O - ${q_url} 2>/dev/null`, 'r');
+			const dl = popen(`/bin/uclient-fetch -q -T 15 -U 'clash-verge/v2.0.0' -O - ${q_url} 2>/dev/null`, 'r');
 			if (!dl) {
 				tmp.fd.close();
 				unlink(tmp.path);
