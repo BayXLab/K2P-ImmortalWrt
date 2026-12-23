@@ -1,0 +1,82 @@
+<view class="page login-page">
+  <view class="hero">
+    <view class="hero-dot"></view>
+    <view class="hero-title">K2P 路由管家</view>
+    <view class="hero-sub">支持局域网直连与公网 HTTPS 远程管理</view>
+  </view>
+
+  <view class="card">
+    <view class="card-title">连接模式</view>
+    <view class="pill-group">
+      <view class="pill {{mode === 'lan' ? 'pill-active' : ''}}" data-mode="lan" bindtap="onModeTap">
+        局域网直连
+      </view>
+      <view class="pill {{mode === 'remote' ? 'pill-active' : ''}}" data-mode="remote" bindtap="onModeTap">
+        公网远程 HTTPS
+      </view>
+    </view>
+
+    <text class="label">{{mode === 'remote' ? '公网 HTTPS 域名' : '路由器地址'}}</text>
+    <input
+      class="input"
+      value="{{hostInput}}"
+      placeholder="{{mode === 'remote' ? 'https://k2p.yourdomain.com' : 'http://192.168.6.1'}}"
+      bindinput="onHostInput"
+      confirm-type="next"
+    />
+
+    <block wx:if="{{mode === 'remote'}}">
+      <text class="label">网关密钥（X-K2P-Key，可选）</text>
+      <input
+        class="input"
+        password
+        value="{{gatewayKey}}"
+        placeholder="与 Nginx 网关配置一致"
+        bindinput="onGatewayKeyInput"
+        confirm-type="next"
+      />
+    </block>
+
+    <text class="label">账号</text>
+    <input
+      class="input"
+      value="{{username}}"
+      placeholder="root（公网建议新建受限账号）"
+      bindinput="onUsernameInput"
+      confirm-type="next"
+    />
+
+    <text class="label">密码（仅用于换取会话令牌，不落盘保存）</text>
+    <input
+      class="input"
+      password
+      value="{{password}}"
+      placeholder="请输入路由器登录密码"
+      bindinput="onPasswordInput"
+      confirm-type="done"
+      bindconfirm="onSubmit"
+    />
+
+    <view style="margin-top: 28rpx;">
+      <button class="btn btn-primary" loading="{{loading}}" disabled="{{loading}}" bindtap="onSubmit">
+        {{loading ? '连接中...' : '登录连接'}}
+      </button>
+    </view>
+  </view>
+
+  <view class="card tip-card">
+    <view class="tip-title">使用说明</view>
+    <view class="muted" wx:if="{{mode === 'lan'}}">
+      • 手机需连接路由器 Wi-Fi，默认地址 http://192.168.6.1。
+    </view>
+    <view class="muted" wx:if="{{mode === 'lan'}}">
+      • 微信正式版仅允许 HTTPS 备案域名；局域网 HTTP 请在开发者工具关闭域名校验或在真机开启调试模式使用。
+    </view>
+    <view class="muted" wx:if="{{mode === 'remote'}}">
+      • 公网模式要求域名已完成 ICP 备案并配置 HTTPS，且已在微信公众平台加入 request 合法域名。
+    </view>
+    <view class="muted" wx:if="{{mode === 'remote'}}">
+      • 强烈建议公网经 WireGuard / frp 反向代理仅暴露 /ubus，切勿将路由器后台直接暴露公网。
+    </view>
+  </view>
+</view>

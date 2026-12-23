@@ -1,0 +1,46 @@
+<view class="page">
+  <view class="card">
+    <view class="card-title">常用操作</view>
+    <view class="action-grid">
+      <button class="btn btn-primary" disabled="{{busy}}" bindtap="onUpdateSub">
+        立即更新订阅规则
+      </button>
+      <button class="btn btn-secondary" disabled="{{busy}}" data-action="reload_proxy" data-label="重载路由服务" bindtap="onRunAction">
+        重载路由服务
+      </button>
+      <button class="btn btn-secondary" disabled="{{busy}}" data-action="reload_panel" data-label="重载控制面板" bindtap="onRunAction">
+        重载控制面板
+      </button>
+      <button class="btn btn-secondary" disabled="{{busy}}" data-action="drop_caches" data-label="释放页面缓存" bindtap="onRunAction">
+        释放页面缓存
+      </button>
+    </view>
+    <view class="muted" style="margin-top: 16rpx;">
+      订阅地址与线路密码等敏感配置仅在路由器本地 Web 后台维护，小程序不会拉取或保存明文凭据。
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="row" style="margin-bottom: 14rpx;">
+      <view class="card-title" style="margin-bottom: 0;">运行日志（已脱敏）</view>
+      <button class="btn btn-secondary btn-sm" loading="{{loadingLogs}}" disabled="{{loadingLogs}}" bindtap="onRefreshLogs">
+        刷新日志
+      </button>
+    </view>
+    <scroll-view scroll-y class="log-box">
+      <view wx:if="{{logs.length === 0}}" class="muted">暂无相关日志</view>
+      <view wx:for="{{logs}}" wx:key="*this" class="log-line">{{item}}</view>
+    </scroll-view>
+  </view>
+
+  <view class="card">
+    <view class="row" style="margin-bottom: 16rpx;">
+      <view>
+        <view class="card-title" style="margin-bottom: 4rpx;">当前连接</view>
+        <view class="muted">{{connText}}</view>
+      </view>
+      <view class="badge badge-info">{{connModeText}}</view>
+    </view>
+    <button class="btn btn-danger" bindtap="onLogout">退出登录 / 切换地址</button>
+  </view>
+</view>

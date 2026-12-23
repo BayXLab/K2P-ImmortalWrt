@@ -1,0 +1,74 @@
+<view class="page">
+  <view class="card">
+    <view class="card-title">基础控制</view>
+    <view class="switch-row">
+      <view>
+        <view class="switch-label">启用路由转发</view>
+        <view class="muted">关闭后全部流量直连</view>
+      </view>
+      <switch checked="{{enabled}}" color="#38BDF8" disabled="{{busy}}" bindchange="onToggleEnabled" />
+    </view>
+    <view class="switch-row" style="border-bottom: none; padding-bottom: 0;">
+      <view>
+        <view class="switch-label">自动容灾择优</view>
+        <view class="muted">每 {{failoverInterval}} 探测，故障自动切至最优线路（池上限 {{failoverMaxText}}）</view>
+      </view>
+      <switch checked="{{autoFailover}}" color="#38BDF8" disabled="{{busy}}" bindchange="onToggleFailover" />
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="card-title">分流模式</view>
+    <view class="pill-group">
+      <view class="pill {{proxyMode === 'chnroute' ? 'pill-active' : ''}}" data-mode="chnroute" bindtap="onModeChange">
+        智能分流
+      </view>
+      <view class="pill {{proxyMode === 'gfw' ? 'pill-active' : ''}}" data-mode="gfw" bindtap="onModeChange">
+        域名分流
+      </view>
+      <view class="pill {{proxyMode === 'global' ? 'pill-active' : ''}}" data-mode="global" bindtap="onModeChange">
+        全局转发
+      </view>
+    </view>
+    <view class="muted" style="margin-top: 14rpx;">
+      {{modeDesc}}
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="row" style="margin-bottom: 14rpx;">
+      <view class="card-title" style="margin-bottom: 0;">线路列表（{{filteredNodes.length}}）</view>
+      <button class="btn btn-secondary btn-sm" disabled="{{busy}}" bindtap="onClearPrefer">自动选择</button>
+    </view>
+    <input
+      class="input"
+      value="{{keyword}}"
+      placeholder="搜索线路名称或协议..."
+      bindinput="onSearch"
+      style="margin-bottom: 18rpx;"
+    />
+
+    <view wx:if="{{filteredNodes.length === 0}}" class="muted" style="text-align: center; padding: 36rpx 0;">
+      暂无线路，请先在总览或操作页更新规则
+    </view>
+
+    <view
+      wx:for="{{filteredNodes}}"
+      wx:key="id"
+      class="node-item {{item.id === activeNode ? 'node-active' : ''}}"
+      data-id="{{item.id}}"
+      data-remarks="{{item.remarks}}"
+      bindtap="onSelectNode"
+    >
+      <view class="node-main">
+        <view class="node-name">{{item.remarks}}</view>
+        <view class="node-tags">
+          <text class="tag">{{item.protocol}}</text>
+          <text wx:if="{{item.tls === 1}}" class="tag tag-tls">TLS</text>
+          <text wx:if="{{item.imported === 0}}" class="tag tag-manual">手动</text>
+        </view>
+      </view>
+      <view class="node-check">{{item.id === activeNode ? '✓' : '切换'}}</view>
+    </view>
+  </view>
+</view>

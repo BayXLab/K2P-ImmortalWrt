@@ -150,6 +150,19 @@ function run_import_file(tmp_path) {
 	};
 }
 
+function redact_log_line(line) {
+	let s = replace(line, /(token|password|passwd|key|secret|uuid)=[^&\s"']*/gi, '$1=***');
+	s = replace(s, /(https?:\/\/[^\s/?#"']+)[^\s"']*/gi, '$1/***');
+	return s;
+}
+
+const VALID_MODES = {
+	chnroute: true,
+	gfw: true,
+	domain_list: true,
+	global: true
+};
+
 const methods = {
 	status: {
 		call: function() {
@@ -408,6 +421,140 @@ const methods = {
 				reloaded: parsed.reloaded == true,
 				message: type(parsed.message) == 'string' ? parsed.message : (code === 0 ? '' : 'Import failed')
 			};
+		}
+	},
+
+	list_nodes: {
+		call: function() {
+			const uci = cursor();
+			const p_cfg = uci.get_all('k2p_proxy', 'global') ?? {};
+			const active_node = type(p_cfg.node) == 'string' ? p_cfg.node : '';
+			const nodes = [];
+
+			// Intentionally omit password/uuid/server/port/sni/sub_url so secrets never leave the router
+			uci.foreach('k2p_proxy', 'node', function(s) {
+				const id = s['.name'];
+				push(nodes, {
+					id: id,
+					remarks: type(s.remarks) == 'string' && length(s.remarks) ? s.remarks : id,
+					protocol: type(s.protocol) == 'string' ? lc(s.protocol) : 'unknown',
+					tls: parse_bool(s.tls),
+					imported: parse_bool(s.imported),
+					is_active: (id == active_node) ? 1 : 0
+				});
+			});
+
+			return {
+				code: 0,
+				proxy_enabled: parse_bool(p_cfg.enabled),
+				proxy_mode: type(p_cfg.proxy_mode) == 'string' ? p_cfg.proxy_mode : 'chnroute',
+				active_node: active_node,
+				auto_failover: parse_bool(p_cfg.auto_failover ?? '1'),
+				failover_interval: type(p_cfg.failover_interval) == 'string' ? p_cfg.failover_interval : '2m',
+				failover_max_nodes: int(p_cfg.failover_max_nodes ?? '6') || 0,
+				nodes: nodes
+			};
+		}
+	},
+
+	set_proxy: {
+		args: {
+			enabled: 'string',
+			proxy_mode: 'string',
+			node: 'string',
+			auto_failover: 'string'
+		},
+		call: function(req) {
+			const args = req.args ?? {};
+			const uci = cursor();
+			if (!uci.get('k2p_proxy', 'global'))
+				return { code: 1, reloaded: false, message: 'Missing k2p_proxy global config' };
+
+			let changed = false;
+
+			if (args.enabled != null) {
+				const ev = trim('' + args.enabled);
+				if (ev != '0' && ev != '1')
+					return { code: 1, reloaded: false, message: 'Invalid enabled value' };
+				uci.set('k2p_proxy', 'global', 'enabled', ev);
+				changed = true;
+			}
+
+			if (args.proxy_mode != null) {
+				const mv = lc(trim('' + args.proxy_mode));
+				if (!VALID_MODES[mv])
+					return { code: 1, reloaded: false, message: 'Invalid proxy_mode value' };
+				uci.set('k2p_proxy', 'global', 'proxy_mode', mv);
+				changed = true;
+			}
+
+			if (args.auto_failover != null) {
+				const fv = trim('' + args.auto_failover);
+				if (fv != '0' && fv != '1')
+					return { code: 1, reloaded: false, message: 'Invalid auto_failover value' };
+				uci.set('k2p_proxy', 'global', 'auto_failover', fv);
+				changed = true;
+			}
+
+			if (args.node != null) {
+				const nv = trim('' + args.node);
+				if (length(nv)) {
+					if (!match(nv, /^[A-Za-z0-9_]+$/))
+						return { code: 1, reloaded: false, message: 'Invalid node id' };
+					const target = uci.get_all('k2p_proxy', nv);
+					if (!target || target['.type'] != 'node')
+						return { code: 1, reloaded: false, message: 'Node not found' };
+				}
+				uci.set('k2p_proxy', 'global', 'node', nv);
+				changed = true;
+			}
+
+			if (!changed)
+				return { code: 1, reloaded: false, message: 'No parameters provided' };
+
+			if (!uci.commit('k2p_proxy'))
+				return { code: 1, reloaded: false, message: 'Failed to commit k2p_proxy config' };
+
+			if (system(['/bin/sh', '-c', '/etc/init.d/k2p_proxy reload >/dev/null 2>&1'], 15000) !== 0)
+				return { code: 1, reloaded: false, message: 'Failed to reload proxy service' };
+
+			return { code: 0, reloaded: true, message: 'Proxy service reloaded' };
+		}
+	},
+
+	get_logs: {
+		args: { limit: 0 },
+		call: function(req) {
+			let limit = int(req.args?.limit ?? 30);
+			if (limit < 10)
+				limit = 10;
+			if (limit > 80)
+				limit = 80;
+
+			const fd = popen('/sbin/logread 2>/dev/null', 'r');
+			if (!fd)
+				return { code: 1, lines: [], message: 'Failed to read system log' };
+
+			const raw = fd.read('all') ?? '';
+			fd.close();
+
+			const matched = [];
+			if (length(raw)) {
+				for (let line in split(raw, '\n')) {
+					if (match(line, /k2p_proxy|sing-box|k2p_panel/)) {
+						const cleaned = trim(redact_log_line(line));
+						if (length(cleaned))
+							push(matched, cleaned);
+					}
+				}
+			}
+
+			const start = length(matched) > limit ? length(matched) - limit : 0;
+			const lines = [];
+			for (let i = start; i < length(matched); i++)
+				push(lines, matched[i]);
+
+			return { code: 0, lines: lines };
 		}
 	}
 };

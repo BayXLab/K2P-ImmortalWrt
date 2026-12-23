@@ -1,0 +1,37 @@
+{
+  "pages": [
+    "pages/overview/overview",
+    "pages/proxy/proxy",
+    "pages/actions/actions",
+    "pages/login/login"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#0B1220",
+    "navigationBarTitleText": "K2P 路由管家",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#0B1220",
+    "backgroundTextStyle": "light"
+  },
+  "tabBar": {
+    "color": "#7E8CA4",
+    "selectedColor": "#38BDF8",
+    "backgroundColor": "#0F172A",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/overview/overview",
+        "text": "总览"
+      },
+      {
+        "pagePath": "pages/proxy/proxy",
+        "text": "路由"
+      },
+      {
+        "pagePath": "pages/actions/actions",
+        "text": "操作"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json"
+}

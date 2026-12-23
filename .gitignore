@@ -22,6 +22,7 @@ sha256sums
 .env
 *.key
 *.pem
+miniprogram/project.private.config.json
 
 # OS / Editor
 .DS_Store

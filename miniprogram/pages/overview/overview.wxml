@@ -1,0 +1,99 @@
+<view class="page">
+  <view class="card hero-card">
+    <view class="row">
+      <view>
+        <view class="conn-label">{{connLabel}}</view>
+        <view class="hero-status">{{status.proxy_running === 1 ? '核心运行中' : '服务已停止'}}</view>
+      </view>
+      <view class="badge {{status.proxy_running === 1 ? 'badge-ok' : 'badge-err'}}">
+        {{status.proxy_running === 1 ? '在线' : '离线'}}
+      </view>
+    </view>
+
+    <view class="hero-meta">
+      <view class="meta-item">
+        <view class="muted">路由模式</view>
+        <view class="meta-val">{{modeLabel}}</view>
+      </view>
+      <view class="meta-item">
+        <view class="muted">优先线路</view>
+        <view class="meta-val ellipsis">{{status.active_node_remark || (status.auto_failover === 1 ? '自动择优' : '-')}}</view>
+      </view>
+    </view>
+
+    <view class="row" style="margin-top: 20rpx;">
+      <view class="badge {{status.auto_failover === 1 ? 'badge-info' : 'badge-warn'}}">
+        {{failoverText}}
+      </view>
+      <view class="muted">运行 {{uptimeText}}</view>
+    </view>
+  </view>
+
+  <view class="grid-2">
+    <view class="card metric-card">
+      <view class="muted">内存占用</view>
+      <view class="metric-val">{{memUsedText}}</view>
+      <view class="muted">可用 {{memAvailText}} / {{memTotalText}}</view>
+      <view class="progress-track">
+        <view class="progress-fill {{memPct >= 85 ? 'progress-err' : (memPct >= 70 ? 'progress-warn' : '')}}" style="width: {{memPct}}%;"></view>
+      </view>
+    </view>
+
+    <view class="card metric-card">
+      <view class="muted">Overlay 闪存</view>
+      <view class="metric-val">{{ovUsedText}}</view>
+      <view class="muted">可用 {{ovAvailText}} / {{ovTotalText}}</view>
+      <view class="progress-track">
+        <view class="progress-fill {{ovPct >= 85 ? 'progress-err' : (ovPct >= 70 ? 'progress-warn' : '')}}" style="width: {{ovPct}}%;"></view>
+      </view>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="row">
+      <view class="card-title" style="margin-bottom: 0;">系统指标</view>
+      <view class="muted">负载 {{status.load_avg || '-'}}</view>
+    </view>
+    <view class="kv-row">
+      <text class="muted">控制面板</text>
+      <text>{{status.enabled === 1 ? '已启用' : '已禁用'}}</text>
+    </view>
+    <view class="kv-row">
+      <text class="muted">路由开关</text>
+      <text>{{status.proxy_enabled === 1 ? '已启用' : '已禁用'}}</text>
+    </view>
+    <view class="kv-row">
+      <text class="muted">备注</text>
+      <text>{{status.custom_note || '-'}}</text>
+    </view>
+  </view>
+
+  <view class="card">
+    <view class="row" style="margin-bottom: 12rpx;">
+      <view class="card-title" style="margin-bottom: 0;">订阅规则</view>
+      <view class="badge {{status.sub_auto_update === 1 ? 'badge-ok' : 'badge-warn'}}">
+        {{status.sub_auto_update === 1 ? '定时自动' : '手动更新'}}
+      </view>
+    </view>
+    <view class="kv-row">
+      <text class="muted">上次更新</text>
+      <text>{{status.sub_last_update || '从未更新'}}</text>
+    </view>
+    <view class="kv-row">
+      <text class="muted">结果</text>
+      <text class="ellipsis" style="max-width: 440rpx; text-align: right;">{{status.sub_last_status || '-'}}</text>
+    </view>
+    <view style="margin-top: 22rpx; display: flex; gap: 16rpx;">
+      <button class="btn btn-primary" style="flex: 1;" loading="{{updating}}" disabled="{{updating}}" bindtap="onUpdateSub">
+        立即更新规则
+      </button>
+      <button class="btn btn-secondary" style="width: 180rpx;" bindtap="onGoProxy">
+        切线路
+      </button>
+    </view>
+  </view>
+
+  <view wx:if="{{errorMsg}}" class="card err-card">
+    <text class="err-text">{{errorMsg}}</text>
+  </view>
+</view>

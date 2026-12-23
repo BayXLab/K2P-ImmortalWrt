@@ -1,0 +1,26 @@
+{
+  "description": "K2P 路由管家（ImmortalWrt 原生 /ubus 微信小程序）",
+  "packOptions": {
+    "ignore": [
+      {
+        "type": "file",
+        "value": "project.private.config.json"
+      }
+    ]
+  },
+  "setting": {
+    "urlCheck": true,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true,
+    "checkSiteMap": true,
+    "uploadWithSourceMap": false,
+    "compileHotReLoad": true
+  },
+  "compileType": "miniprogram",
+  "libVersion": "3.5.0",
+  "appid": "YOUR_MINIPROGRAM_APPID",
+  "projectname": "k2p-router-panel",
+  "condition": {}
+}
