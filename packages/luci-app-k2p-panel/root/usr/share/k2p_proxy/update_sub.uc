@@ -55,7 +55,7 @@ function is_valid_public_http_url(url) {
 		if (c == null || c <= 32 || c == 127)
 			return false;
 	}
-	let m = match(url, /^https?:\/\/([^/?#:]+|\[\s*[^\]]+\s*\])(?::([0-9]{1,5}))?(?:[/?#].*)?$/i);
+	let m = match(url, /^https?:\/\/(\[[^\]]+\]|[^/?#:]+)(:([0-9]{1,5}))?([/?#].*)?$/i);
 	if (!m)
 		return false;
 	let host = lc(trim(m[1]));
@@ -69,8 +69,8 @@ function is_valid_public_http_url(url) {
 	}
 	if (is_blocked_ipv4(host))
 		return false;
-	if (m[2] != null && m[2] != '') {
-		let p = int(m[2]);
+	if (m[3] != null && m[3] != '') {
+		let p = int(m[3]);
 		if (p < 1 || p > 65535)
 			return false;
 	}
