@@ -1,5 +1,5 @@
 #!/usr/bin/ucode
-// Generates sing-box 1.14.x JSON config, atomic nftables rules, and dnsmasq nftset config
+// Generates sing-box 1.14.x JSON config, atomic nftables rules, and staged dnsmasq config
 // from UCI /etc/config/k2p_proxy with zero external runtime dependencies beyond fs/uci.
 'use strict';
 
@@ -10,6 +10,7 @@ const OUT_DIR = '/var/etc/k2p_proxy';
 const CUSTOM_DOMAINS_FILE = '/etc/k2p_proxy/proxy_domains.txt';
 const CN_V4_GZ_FILE = '/etc/k2p_proxy/cn_v4.txt.gz';
 const CN_V4_NFT_FILE = '/var/etc/k2p_proxy/cn_v4.nft';
+const STAGED_DNSMASQ_CONF = '/var/etc/k2p_proxy/dnsmasq_k2p_proxy.conf';
 const PROXY_PORT = 1041;
 const DNS_PORT = 15353;
 const ROUTING_MARK = 255;
@@ -17,6 +18,12 @@ const DEFAULT_PROBE_URL = 'https://www.gstatic.com/generate_204';
 const DEFAULT_FAILOVER_INTERVAL = '2m';
 const DEFAULT_FAILOVER_TOLERANCE = 50;
 const DEFAULT_FAILOVER_MAX_NODES = 6;
+
+// NTP domains bypassed directly so cold-boot clocks without RTC battery can sync before TLS
+const NTP_DIRECT_DOMAINS = [
+	'pool.ntp.org', 'ntp.org', 'time.apple.com', 'time.windows.com',
+	'time.cloudflare.com', 'ntp.aliyun.com', 'ntp.tencent.com'
+];
 
 // Source for cn_v4.txt.gz: 17mon/china_ip_list (7456 merged China IPv4 CIDRs)
 const CN_DIRECT_DOMAINS = [
@@ -32,7 +39,8 @@ const CN_DIRECT_DOMAINS = [
 	'pinduoduo.com', 'yangkeduo.com', 'ctrip.com', 'mi.com', 'xiaomi.com',
 	'huawei.com', 'vmall.com', 'iqiyi.com', 'youku.com', 'mgtv.com',
 	'kuaishou.com', 'csdn.net', 'gitee.com', 'sohu.com', 'sogou.com',
-	'amap.com', 'autonavi.com', 'dingtalk.com', 'wps.cn', 'xunlei.com'
+	'amap.com', 'autonavi.com', 'dingtalk.com', 'wps.cn', 'xunlei.com',
+	...NTP_DIRECT_DOMAINS
 ];
 
 const DEFAULT_PROXY_DOMAINS = [
@@ -58,6 +66,14 @@ const SUPPORTED_PROTOCOLS = {
 	trojan: true,
 	vmess: true,
 	shadowsocks: true
+};
+
+const SUPPORTED_TRANSPORTS = {
+	'': true,
+	tcp: true,
+	ws: true,
+	http: true,
+	httpupgrade: true
 };
 
 function fail(msg) {
@@ -179,6 +195,8 @@ function build_transport(node) {
 	let t = lc(str_val(node.transport, ''));
 	if (t == '' || t == 'tcp')
 		return null;
+	if (!SUPPORTED_TRANSPORTS[t])
+		return null;
 
 	let path = str_val(node.ws_path, '');
 	let host = str_val(node.ws_host, '');
@@ -208,21 +226,25 @@ function build_transport(node) {
 		return obj;
 	}
 
-	fail(sprintf('unsupported transport: %s', t));
+	return null;
 }
 
+// Single source of truth for outbound validation/construction (returns { ok, ob, err })
 function build_outbound(node, tag) {
+	if (!node)
+		return { ok: false, ob: null, err: 'node section missing' };
+
 	let proto = lc(str_val(node.protocol, ''));
 	if (!SUPPORTED_PROTOCOLS[proto])
-		fail(sprintf('unsupported protocol: %s', proto));
+		return { ok: false, ob: null, err: sprintf('unsupported protocol: %s', proto) };
 
 	let server = str_val(node.server, '');
 	if (!is_valid_host(server))
-		fail(sprintf('invalid IPv4/domain server address: %s', server));
+		return { ok: false, ob: null, err: sprintf('invalid IPv4/domain server address: %s', server) };
 
 	let port = parse_port(node.port);
 	if (port == 0)
-		fail(sprintf('invalid server port: %s', str_val(node.port, '')));
+		return { ok: false, ob: null, err: sprintf('invalid server port: %s', str_val(node.port, '')) };
 
 	let ob = {
 		type: proto,
@@ -235,7 +257,7 @@ function build_outbound(node, tag) {
 	if (proto == 'anytls') {
 		let pw = str_val(node.password, '');
 		if (pw == '')
-			fail('anytls node requires password');
+			return { ok: false, ob: null, err: 'anytls node requires password' };
 		ob.password = pw;
 		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
 		if (tls)
@@ -244,48 +266,49 @@ function build_outbound(node, tag) {
 	else if (proto == 'hysteria2') {
 		let pw = str_val(node.password, '');
 		if (pw == '')
-			fail('hysteria2 node requires password');
+			return { ok: false, ob: null, err: 'hysteria2 node requires password' };
 		ob.password = pw;
 		ob.tls = build_tls(node, true, false);
 	}
-	else if (proto == 'vless') {
-		let uuid = str_val(node.uuid, '');
-		if (uuid == '')
-			fail('vless node requires uuid');
-		ob.uuid = uuid;
-		let flow = str_val(node.flow, '');
-		if (flow != '' && lc(flow) != 'null' && flow != '~')
-			ob.flow = flow;
-		let tls = build_tls(node, false, true);
-		if (tls)
-			ob.tls = tls;
-		let tr = build_transport(node);
-		if (tr)
-			ob.transport = tr;
-	}
-	else if (proto == 'trojan') {
-		let pw = str_val(node.password, '');
-		if (pw == '')
-			fail('trojan node requires password');
-		ob.password = pw;
-		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
-		if (tls)
-			ob.tls = tls;
-		let tr = build_transport(node);
-		if (tr)
-			ob.transport = tr;
-	}
-	else if (proto == 'vmess') {
-		let uuid = str_val(node.uuid, '');
-		if (uuid == '')
-			fail('vmess node requires uuid');
-		ob.uuid = uuid;
-		ob.security = str_val(node.security, 'auto') || 'auto';
-		let aid_s = str_val(node.alter_id, '0');
-		ob.alter_id = match(aid_s, /^[0-9]+$/) ? int(aid_s) : 0;
-		let tls = build_tls(node, false, true);
-		if (tls)
-			ob.tls = tls;
+	else if (proto == 'vless' || proto == 'trojan' || proto == 'vmess') {
+		let t = lc(str_val(node.transport, ''));
+		if (!SUPPORTED_TRANSPORTS[t])
+			return { ok: false, ob: null, err: sprintf('unsupported transport: %s', t) };
+
+		if (proto == 'vless') {
+			let uuid = str_val(node.uuid, '');
+			if (uuid == '')
+				return { ok: false, ob: null, err: 'vless node requires uuid' };
+			ob.uuid = uuid;
+			let flow = str_val(node.flow, '');
+			if (flow != '' && lc(flow) != 'null' && flow != '~')
+				ob.flow = flow;
+			let tls = build_tls(node, false, true);
+			if (tls)
+				ob.tls = tls;
+		}
+		else if (proto == 'trojan') {
+			let pw = str_val(node.password, '');
+			if (pw == '')
+				return { ok: false, ob: null, err: 'trojan node requires password' };
+			ob.password = pw;
+			let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
+			if (tls)
+				ob.tls = tls;
+		}
+		else {
+			let uuid = str_val(node.uuid, '');
+			if (uuid == '')
+				return { ok: false, ob: null, err: 'vmess node requires uuid' };
+			ob.uuid = uuid;
+			ob.security = str_val(node.security, 'auto') || 'auto';
+			let aid_s = str_val(node.alter_id, '0');
+			ob.alter_id = match(aid_s, /^[0-9]+$/) ? int(aid_s) : 0;
+			let tls = build_tls(node, false, true);
+			if (tls)
+				ob.tls = tls;
+		}
+
 		let tr = build_transport(node);
 		if (tr)
 			ob.transport = tr;
@@ -294,12 +317,12 @@ function build_outbound(node, tag) {
 		let method = str_val(node.method, '');
 		let pw = str_val(node.password, '');
 		if (method == '' || pw == '')
-			fail('shadowsocks node requires method and password');
+			return { ok: false, ob: null, err: 'shadowsocks node requires method and password' };
 		ob.method = method;
 		ob.password = pw;
 	}
 
-	return ob;
+	return { ok: true, ob: ob, err: '' };
 }
 
 function get_dnsmasq_confdir(ctx) {
@@ -347,104 +370,6 @@ function write_strict(path, content, mode) {
 		fail(sprintf('cannot write file: %s', path));
 	if (mode != null)
 		fs.chmod(path, mode);
-}
-
-function build_outbound_safe(node, tag) {
-	let proto = lc(str_val(node.protocol, ''));
-	if (!SUPPORTED_PROTOCOLS[proto])
-		return null;
-	let server = str_val(node.server, '');
-	if (!is_valid_host(server))
-		return null;
-	let port = parse_port(node.port);
-	if (port == 0)
-		return null;
-
-	let ob = {
-		type: proto,
-		tag: tag,
-		server: server,
-		server_port: port,
-		routing_mark: ROUTING_MARK
-	};
-
-	if (proto == 'anytls') {
-		let pw = str_val(node.password, '');
-		if (pw == '')
-			return null;
-		ob.password = pw;
-		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
-		if (tls)
-			ob.tls = tls;
-	}
-	else if (proto == 'hysteria2') {
-		let pw = str_val(node.password, '');
-		if (pw == '')
-			return null;
-		ob.password = pw;
-		ob.tls = build_tls(node, true, false);
-	}
-	else if (proto == 'vless') {
-		let uuid = str_val(node.uuid, '');
-		if (uuid == '')
-			return null;
-		ob.uuid = uuid;
-		let flow = str_val(node.flow, '');
-		if (flow != '' && lc(flow) != 'null' && flow != '~')
-			ob.flow = flow;
-		let tls = build_tls(node, false, true);
-		if (tls)
-			ob.tls = tls;
-		let t = lc(str_val(node.transport, ''));
-		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
-			return null;
-		let tr = build_transport(node);
-		if (tr)
-			ob.transport = tr;
-	}
-	else if (proto == 'trojan') {
-		let pw = str_val(node.password, '');
-		if (pw == '')
-			return null;
-		ob.password = pw;
-		let tls = build_tls(node, str_val(node.tls, '1') != '0', true);
-		if (tls)
-			ob.tls = tls;
-		let t = lc(str_val(node.transport, ''));
-		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
-			return null;
-		let tr = build_transport(node);
-		if (tr)
-			ob.transport = tr;
-	}
-	else if (proto == 'vmess') {
-		let uuid = str_val(node.uuid, '');
-		if (uuid == '')
-			return null;
-		ob.uuid = uuid;
-		ob.security = str_val(node.security, 'auto') || 'auto';
-		let aid_s = str_val(node.alter_id, '0');
-		ob.alter_id = match(aid_s, /^[0-9]+$/) ? int(aid_s) : 0;
-		let tls = build_tls(node, false, true);
-		if (tls)
-			ob.tls = tls;
-		let t = lc(str_val(node.transport, ''));
-		if (t != '' && t != 'tcp' && t != 'ws' && t != 'http' && t != 'httpupgrade')
-			return null;
-		let tr = build_transport(node);
-		if (tr)
-			ob.transport = tr;
-	}
-	else if (proto == 'shadowsocks') {
-		let method = str_val(node.method, '');
-		let pw = str_val(node.password, '');
-		if (method == '' || pw == '')
-			return null;
-		ob.method = method;
-		ob.password = pw;
-	}
-
-	return ob;
 }
 
 let ctx = cursor();
@@ -524,10 +449,12 @@ function track_server(srv) {
 
 let use_urltest = false;
 if (!auto_failover) {
-	let ob = build_outbound(primary_node, 'proxy');
-	push(proxy_outbounds, ob);
+	let built = build_outbound(primary_node, 'proxy');
+	if (!built.ok)
+		fail(built.err);
+	push(proxy_outbounds, built.ob);
 	push(candidate_ids, node_id);
-	track_server(ob.server);
+	track_server(built.ob.server);
 }
 else {
 	let raw_candidates = [];
@@ -543,12 +470,12 @@ else {
 	for (let cn in raw_candidates) {
 		if (failover_max_nodes > 0 && length(proxy_outbounds) >= failover_max_nodes)
 			break;
-		let ob = build_outbound_safe(cn, sprintf('node_%d', idx));
-		if (!ob)
+		let built = build_outbound(cn, sprintf('node_%d', idx));
+		if (!built.ok)
 			continue;
-		push(proxy_outbounds, ob);
+		push(proxy_outbounds, built.ob);
 		push(candidate_ids, cn['.name']);
-		track_server(ob.server);
+		track_server(built.ob.server);
 		idx++;
 	}
 
@@ -595,6 +522,13 @@ if (is_chnroute) {
 	push(dns_rules, {
 		action: 'route',
 		domain_suffix: CN_DIRECT_DOMAINS,
+		server: 'direct_dns'
+	});
+}
+else if (is_global) {
+	push(dns_rules, {
+		action: 'route',
+		domain_suffix: NTP_DIRECT_DOMAINS,
 		server: 'direct_dns'
 	});
 }
@@ -800,7 +734,7 @@ push(nft_lines,
 	'}'
 );
 
-// Build dnsmasq-full nftset/forward config
+// Build staged dnsmasq-full config; init.d/k2p_proxy activates it ONLY after sing-box check + nft -f pass
 let dnsmasq_dir = get_dnsmasq_confdir(ctx);
 let dnsmasq_conf_path = sprintf('%s/k2p_proxy.conf', dnsmasq_dir);
 let dm_lines = [];
@@ -811,6 +745,8 @@ if (is_global) {
 		sprintf('server=127.0.0.1#%d', DNS_PORT)
 	);
 	for (let d in candidate_domains)
+		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
+	for (let d in NTP_DIRECT_DOMAINS)
 		push(dm_lines, sprintf('server=/%s/%s', d, direct_dns));
 }
 else if (is_chnroute) {
@@ -846,12 +782,12 @@ if (is_chnroute) {
 write_strict(OUT_DIR + '/sing-box.json', sprintf('%.2J\n', sb_config), 384);
 write_strict(OUT_DIR + '/rules.nft', join('\n', nft_lines) + '\n', 384);
 write_strict(OUT_DIR + '/dnsmasq_conf.path', dnsmasq_conf_path + '\n', 384);
+write_strict(STAGED_DNSMASQ_CONF, join('\n', dm_lines) + '\n', 420);
 write_strict(OUT_DIR + '/node_server.txt', node_server + '\n', 384);
 write_strict(OUT_DIR + '/node_servers.txt', (length(candidate_domains) > 0 ? join('\n', candidate_domains) + '\n' : ''), 384);
 write_strict(OUT_DIR + '/direct_dns.txt', direct_dns + '\n', 384);
 write_strict(OUT_DIR + '/udp_enabled.txt', (udp_enabled ? '1' : '0') + '\n', 384);
 write_strict(OUT_DIR + '/proxy_mode.txt', proxy_mode + '\n', 384);
-write_strict(dnsmasq_conf_path, join('\n', dm_lines) + '\n', 420);
 
 printf('%.2J\n', {
 	code: 0,

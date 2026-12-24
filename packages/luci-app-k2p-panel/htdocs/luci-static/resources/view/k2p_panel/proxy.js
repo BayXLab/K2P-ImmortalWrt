@@ -126,7 +126,7 @@ return view.extend({
 		o = s.option(form.ListValue, 'node', _('Preferred / Active Node'));
 		o.value('', _('-- Auto (Fastest Available) --'));
 		uci.sections('k2p_proxy', 'node', function(sec) {
-			var label = '[' + (sec.protocol || '?') + '] ' + (sec.remarks || sec.server || sec['.name']);
+			var label = '[' + (sec.protocol || '?') + '] ' + (sec.remarks || sec['.name']);
 			o.value(sec['.name'], label);
 		});
 		o.default = '';
@@ -179,7 +179,8 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'sub_interval_hours', _('Update Interval (Hours)'));
+		o = s.option(form.Value, 'sub_interval_hours', _('Update Interval (Hours)'),
+			_('Values above 24 hours are rounded up to whole days.'));
 		o.datatype = 'and(uinteger,range(1,168))';
 		o.default = '24';
 		o.depends('sub_auto_update', '1');
@@ -359,10 +360,14 @@ return view.extend({
 		});
 
 		var lastUpdate = uci.get('k2p_proxy', 'global', 'sub_last_update') || '';
-		var lastStatus = uci.get('k2p_proxy', 'global', 'sub_last_status') || '';
+		var rawLastStatus = uci.get('k2p_proxy', 'global', 'sub_last_status') || '';
+		var impMatch = /^Imported ([0-9]+) nodes \(skipped ([0-9]+)\)$/.exec(rawLastStatus);
+		var lastStatus = impMatch
+			? _('Imported %d nodes (skipped %d)').format(Number(impMatch[1]), Number(impMatch[2]))
+			: (rawLastStatus ? _(rawLastStatus) : '');
 		var savedSubStatus = lastUpdate
-			? lastUpdate + (lastStatus ? ' (' + _(lastStatus) + ')' : '')
-			: (lastStatus ? _(lastStatus) : _('Never updated'));
+			? lastUpdate + (lastStatus ? ' (' + lastStatus + ')' : '')
+			: (lastStatus || _('Never updated'));
 
 		var importSection = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('Import Clash Nodes')),

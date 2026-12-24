@@ -1,5 +1,6 @@
 const UBUS_ANON = '00000000000000000000000000000000';
 let rpcId = 1;
+let redirecting = false;
 
 function normalizeBaseUrl(mode, rawInput) {
   let s = String(rawInput || '').trim().replace(/\/+$/, '');
@@ -23,12 +24,21 @@ function normalizeBaseUrl(mode, rawInput) {
 }
 
 function redirectToLogin() {
+  if (redirecting) {
+    return;
+  }
   const pages = getCurrentPages();
   const top = pages[pages.length - 1];
   if (top && top.route === 'pages/login/login') {
     return;
   }
-  wx.reLaunch({ url: '/pages/login/login' });
+  redirecting = true;
+  wx.reLaunch({
+    url: '/pages/login/login',
+    complete() {
+      redirecting = false;
+    }
+  });
 }
 
 function buildHeaders(conn) {

@@ -63,7 +63,7 @@ if [ "$ALIGNED_BYTES" -gt "$PART_BYTES" ]; then
     echo "ERROR: 固件对齐大小 (${ALIGNED_MIB} MiB) 超出 K2P A1 firmware 分区 (${PART_MIB} MiB / 0xf60000)！禁止刷入。"
     exit 1
 elif [ "$ALIGNED_BYTES" -gt "$MAX_BYTES" ]; then
-    echo "ERROR: 固件对齐大小 (${ALIGNED_MIB} MiB) 超过安全硬上限 (${MAX_MIB} MiB)，剩余 overlay 空间不足 512 KiB (8 blocks)！请精简 configs/k2p_a1_lite.config 中的软件包。"
+    echo "ERROR: 固件对齐大小 (${ALIGNED_MIB} MiB) 超过安全硬上限 (${MAX_MIB} MiB)，剩余 overlay 空间不足 512 KiB (8 blocks)！请精简 configs/k2p_packages.txt 中的软件包。"
     exit 1
 elif [ "$ALIGNED_BYTES" -gt "$WARN_BYTES" ]; then
     echo "WARNING: 固件对齐大小已超过 ${WARN_MIB} MiB，剩余 overlay 可写空间偏小 (${FREE_KIB} KiB / ${FREE_BLOCKS} blocks)，建议酌情精简。"

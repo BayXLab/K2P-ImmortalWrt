@@ -109,6 +109,7 @@ sync_cron() {
 
 	desired=""
 	if [ "$auto" -eq 1 ] && [ -n "$sub_url" ]; then
+		# Intervals >24h round up to whole days (cron day-of-month step)
 		if [ "$hours" -lt 24 ]; then
 			desired="17 */${hours} * * * /usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc >/dev/null 2>&1 ${marker}"
 		elif [ "$hours" -eq 24 ]; then
@@ -188,11 +189,22 @@ start_service() {
 			cleanup_runtime
 			return 1
 		fi
-		{
+		if ! (
 			printf 'set cn_v4 {\n\ttype ipv4_addr\n\tflags interval\n\tauto-merge\n\telements = {\n'
 			gzip -dc /etc/k2p_proxy/cn_v4.txt.gz | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ { printf "\t\t%s,\n", $1 }'
 			printf '\t}\n}\n'
-		} > "${STATE_DIR}/cn_v4.nft"
+		) > "${STATE_DIR}/cn_v4.nft"; then
+			logger -t k2p_proxy -- "failed to decompress /etc/k2p_proxy/cn_v4.txt.gz"
+			cleanup_runtime
+			return 1
+		fi
+		local cn_count
+		cn_count="$(grep -cE '^[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+,$' "${STATE_DIR}/cn_v4.nft" || true)"
+		if [ "${cn_count:-0}" -lt 1000 ]; then
+			logger -t k2p_proxy -- "cn_v4.nft looks corrupted (${cn_count:-0} CIDRs); aborting to avoid DNS/proxy blackhole"
+			cleanup_runtime
+			return 1
+		fi
 		chmod 600 "${STATE_DIR}/cn_v4.nft"
 	else
 		rm -f "${STATE_DIR}/cn_v4.nft"
@@ -211,8 +223,6 @@ start_service() {
 		return 1
 	fi
 
-	add_node_bypass_ip
-
 	while ip rule del fwmark 0x1 table 100 >/dev/null 2>&1; do :; done
 	ip route del local 0.0.0.0/0 dev lo table 100 >/dev/null 2>&1 || true
 
@@ -226,9 +236,20 @@ start_service() {
 		fi
 	fi
 
+	# Commit staged dnsmasq config only after sing-box check, nftables, and policy routing succeed
+	local dm_conf
+	dm_conf="$(get_dnsmasq_conf_path)"
+	if [ -f "${STATE_DIR}/dnsmasq_k2p_proxy.conf" ] && [ -n "$dm_conf" ]; then
+		mv -f "${STATE_DIR}/dnsmasq_k2p_proxy.conf" "$dm_conf"
+		chmod 644 "$dm_conf"
+	fi
+
 	if [ -x /etc/init.d/dnsmasq ]; then
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 	fi
+
+	# Populate bypass_v4 asynchronously (sing-box itself already uses routing_mark=255)
+	add_node_bypass_ip >/dev/null 2>&1 &
 
 	procd_open_instance sing-box
 	procd_set_param command "$SB_BIN" run -c "$SB_CONF"

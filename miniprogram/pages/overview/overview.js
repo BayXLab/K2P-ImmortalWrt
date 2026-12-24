@@ -15,6 +15,7 @@ function fmtUptime(sec) {
 
 Page({
   timer: null,
+  fetching: false,
 
   data: {
     connLabel: '',
@@ -74,6 +75,10 @@ Page({
   },
 
   fetchStatus() {
+    if (this.fetching) {
+      return Promise.resolve();
+    }
+    this.fetching = true;
     return api.getStatus().then((st) => {
       const memTotal = Number(st.mem_total_kb) || 0;
       const memAvail = Number(st.mem_avail_kb) || 0;
@@ -108,6 +113,8 @@ Page({
       });
     }).catch((err) => {
       this.setData({ errorMsg: err.message || '状态获取失败' });
+    }).then(() => {
+      this.fetching = false;
     });
   },
 

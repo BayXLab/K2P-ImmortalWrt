@@ -38,9 +38,7 @@ function clampInterval(val) {
 }
 
 function renderProxyStatus(data) {
-	var sb = data.singbox_running === true;
-	var cdns = data.chinadns_running === true;
-	var running = sb || cdns || Number(data.proxy_running) === 1;
+	var running = data.singbox_running === true || Number(data.proxy_running) === 1;
 
 	if (!running) {
 		return E('span', {
@@ -48,10 +46,7 @@ function renderProxyStatus(data) {
 		}, _('Stopped'));
 	}
 
-	var parts = [];
-	if (sb) parts.push('sing-box');
-	if (cdns) parts.push('chinadns-ng');
-	var label = parts.length > 0 ? _('Running') + ' (' + parts.join(' / ') + ')' : _('Running');
+	var label = data.singbox_running === true ? _('Running') + ' (sing-box)' : _('Running');
 
 	return E('span', {
 		'style': 'color:var(--success-color-high,#2e7d32);font-weight:bold'
@@ -90,13 +85,21 @@ function formatActiveNode(data) {
 	return remark || '-';
 }
 
+function formatSubStatusText(raw) {
+	if (!raw) return '';
+	var m = /^Imported ([0-9]+) nodes \(skipped ([0-9]+)\)$/.exec(raw);
+	if (m)
+		return _('Imported %d nodes (skipped %d)').format(Number(m[1]), Number(m[2]));
+	return _(raw);
+}
+
 function formatSubStatus(data) {
 	var mode = Number(data.sub_auto_update) === 1 ? _('Auto') : _('Manual');
 	var ts = data.sub_last_update || '';
-	var st = data.sub_last_status || '';
+	var st = formatSubStatusText(data.sub_last_status || '');
 	if (!ts && !st)
 		return mode;
-	var detail = ts ? ts + (st ? ' (' + _(st) + ')' : '') : _(st);
+	var detail = ts ? ts + (st ? ' (' + st + ')' : '') : st;
 	return detail + ' · ' + mode;
 }
 

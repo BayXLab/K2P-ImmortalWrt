@@ -128,10 +128,12 @@ jobs:
               https://*) ;;
               *) echo "::error::singbox_ipk_url must start with https://"; exit 1 ;;
             esac
-            curl -fSL --retry 3 --retry-delay 5 -o ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk "$SINGBOX_URL"
-            if [ -n "$SINGBOX_SHA256" ]; then
-              echo "${SINGBOX_SHA256}  ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk" | sha256sum -c -
+            if [ -z "$SINGBOX_SHA256" ]; then
+              echo "::error::singbox_ipk_sha256 is required when singbox_ipk_url is provided (fail-closed verification)."
+              exit 1
             fi
+            curl -fSL --retry 3 --retry-delay 5 -o ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk "$SINGBOX_URL"
+            echo "${SINGBOX_SHA256}  ib-pkgs/sing-box-trimmed-mipsel_24kc.ipk" | sha256sum -c -
           else
             TAG="$SINGBOX_TAG"
             if [ -z "$TAG" ]; then
@@ -287,6 +289,16 @@ jobs:
                               tf.addfile(ti, f)
                       else:
                           tf.addfile(ti)
+
+          # Fail-closed check: ensure essential bundled assets exist inside data_dir
+          for asset in (
+              'etc/k2p_proxy/cn_v4.txt.gz',
+              'usr/lib/lua/luci/i18n/k2p_panel.zh-cn.lmo',
+              'usr/share/k2p_proxy/update_sub.uc',
+              'usr/share/rpcd/ucode/k2p_panel.uc',
+          ):
+              if not (data_dir / asset).is_file():
+                  raise SystemExit(f'Missing required asset in IPK: {asset}')
 
           make_targz(ctrl_dir, stage / 'control.tar.gz')
           make_targz(data_dir, stage / 'data.tar.gz')

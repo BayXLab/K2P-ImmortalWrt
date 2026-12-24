@@ -2,9 +2,7 @@
 # 本地二次开发辅助脚本（在 WSL2 / Linux 环境下运行）
 # 用法：
 #   ./scripts/dev-local.sh push-luci [router_ip]     # 2秒热更新自定义 LuCI 前端、RPCD 与 k2p_proxy 脚本到在线 K2P 路由器
-#   ./scripts/dev-local.sh build-ib [ib_dir]         # 使用本地 ImmortalWrt 24.10 ImageBuilder 快速合成固件并校验 16MB 分区
-#   ./scripts/dev-local.sh init-tree [branch]        # 拉取 ImmortalWrt 源码到本地 immortalwrt/ 供本地单编 .ipk
-#   ./scripts/dev-local.sh build-pkg [pkg_name]      # 本地快速单编指定软件包（首次会先编译 tools/toolchain）
+#   ./scripts/dev-local.sh build-ib [ib_dir]         # 使用本地 ImmortalWrt 24.10.7 ImageBuilder 快速合成固件并校验 16MB 分区
 
 set -euo pipefail
 
@@ -27,14 +25,11 @@ sanitize_path
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 CMD="${1:-help}"
-DEFAULT_BRANCH="${OPENWRT_BRANCH:-openwrt-24.10}"
 
 usage() {
     echo "用法:"
     echo "  $0 push-luci [router_ip]   # 热更新 LuCI 插件与 k2p_proxy 脚本到 K2P（默认 192.168.6.1；不覆盖已有 UCI 配置且不编译 .lmo 翻译）"
-    echo "  $0 build-ib [ib_dir]       # 使用本地 ImageBuilder 快速合成 K2P 固件（默认 ./imagebuilder；需提前将裁剪版 sing-box*.ipk 放入 packages/）"
-    echo "  $0 init-tree [branch]      # 初始化本地 ImmortalWrt 编译树（默认 ${DEFAULT_BRANCH}，亦可通过 OPENWRT_BRANCH 指定）"
-    echo "  $0 build-pkg [pkg_name]    # 单编自定义软件包（默认 luci-app-k2p-panel；首次编译会先构建 tools/toolchain）"
+    echo "  $0 build-ib [ib_dir]       # 使用本地 ImageBuilder 快速合成 K2P 固件（默认 ./imagebuilder；自动设为 256 KiB SquashFS 块大小）"
 }
 
 validate_router_host() {
@@ -151,54 +146,16 @@ case "$CMD" in
             ln -sf ../init.d/k2p_proxy "$STAGE_FILES/etc/rc.d/K10k2p_proxy"
             PKGS="$(awk '{ for (i=1; i<=NF; i++) if ($i != "luci-app-k2p-panel") printf "%s%s", (n++ ? " " : ""), $i }' <<< "$PKGS")"
         fi
+        if grep -q '^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=' "$IB_DIR/.config"; then
+            sed -i 's/^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=.*/CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256/' "$IB_DIR/.config"
+        else
+            echo 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256' >> "$IB_DIR/.config"
+        fi
         (
             cd "$IB_DIR"
             make image PROFILE="phicomm_k2p" PACKAGES="$PKGS" FILES="$STAGE_FILES"
         )
         bash "$REPO_ROOT/scripts/check-size.sh" "$IB_DIR/bin/targets/ramips/mt7621"
-        ;;
-
-    init-tree)
-        BRANCH="${2:-$DEFAULT_BRANCH}"
-        if [ ! -d "$REPO_ROOT/immortalwrt" ]; then
-            git clone --depth 1 -b "$BRANCH" https://github.com/immortalwrt/immortalwrt.git "$REPO_ROOT/immortalwrt"
-        fi
-        bash "$REPO_ROOT/scripts/diy-part1.sh" "$REPO_ROOT/immortalwrt"
-        cd "$REPO_ROOT/immortalwrt"
-        ./scripts/feeds update -a
-        rm -rf feeds/packages/lang/golang
-        git clone --depth 1 -b 26.x https://github.com/sbwml/packages_lang_golang feeds/packages/lang/golang
-        rm -rf feeds/packages/net/sing-box feeds/luci/applications/luci-app-passwall
-        ./scripts/feeds update -i
-        ./scripts/feeds install -a
-        ./scripts/feeds install -a -f -p passwall_packages
-        ./scripts/feeds install -a -f -p passwall_luci
-        bash "$REPO_ROOT/scripts/diy-part2.sh" "$REPO_ROOT/immortalwrt"
-        if [ -f .config ] && [ "${FORCE_CONFIG:-0}" != "1" ]; then
-            echo "WARN: 检测到已有 immortalwrt/.config，已保留（如需强制覆盖请设置 FORCE_CONFIG=1）"
-        else
-            cp "$REPO_ROOT/configs/k2p_a1_lite.config" .config
-        fi
-        make defconfig
-        echo "==> 本地 ImmortalWrt 源码树初始化完成：$REPO_ROOT/immortalwrt"
-        ;;
-
-    build-pkg)
-        PKG="${2:-luci-app-k2p-panel}"
-        if ! [[ "$PKG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-            echo "ERROR: 无效的软件包名: $PKG" >&2
-            exit 1
-        fi
-        if [ ! -d "$REPO_ROOT/immortalwrt" ] || [ ! -f "$REPO_ROOT/immortalwrt/rules.mk" ]; then
-            echo "ERROR: 未找到本地编译树，请先运行: $0 init-tree" >&2
-            exit 1
-        fi
-        cd "$REPO_ROOT/immortalwrt"
-        make "package/${PKG}/compile" V=s
-        echo "==> 单编完成，生成 ipk 位于："
-        if [ -d bin/packages ]; then
-            find bin/packages -type f -name "${PKG}_*.ipk" | LC_ALL=C sort
-        fi
         ;;
 
     help|-h|--help)

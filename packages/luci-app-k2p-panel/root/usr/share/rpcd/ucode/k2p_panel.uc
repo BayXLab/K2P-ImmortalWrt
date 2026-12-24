@@ -60,23 +60,19 @@ function read_meminfo() {
 
 function scan_processes() {
 	let singbox = false;
-	let chinadns = false;
 
 	for (let entry in (lsdir('/proc') ?? [])) {
 		if (!match(entry, /^[0-9]+$/))
 			continue;
 
 		const comm = trim(readfile(`/proc/${entry}/comm`) ?? '');
-		if (comm == 'sing-box')
+		if (comm == 'sing-box') {
 			singbox = true;
-		else if (comm == 'chinadns-ng')
-			chinadns = true;
-
-		if (singbox && chinadns)
 			break;
+		}
 	}
 
-	return { singbox, chinadns };
+	return { singbox };
 }
 
 function read_overlay() {
@@ -96,17 +92,66 @@ function read_overlay() {
 	};
 }
 
-function is_valid_http_url(url) {
-	if (!length(url) || length(url) > MAX_URL_BYTES)
-		return false;
-	if (!match(url, /^https?:\/\/.+/))
-		return false;
-	for (let i = 0; i < length(url); i++) {
-		const c = ord(url, i);
-		if (c == null || c <= 32 || c == 127)
-			return false;
+function run_update_sub(raw_url, no_reload, no_status) {
+	let url_tmp = '';
+	if (type(raw_url) == 'string' && length(trim(raw_url)) > 0) {
+		const url = trim(raw_url);
+		if (length(url) > MAX_URL_BYTES || !match(url, /^https?:\/\/.+/i))
+			return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Only public http:// and https:// URLs are allowed' };
+		const ts = clock(true);
+		const base = ts ? `${ts[0]}_${ts[1]}` : `${time()}`;
+		url_tmp = `/tmp/k2p_url_${base}.txt`;
+		const ufd = open(url_tmp, 'wx', 0600);
+		if (!ufd)
+			return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to create temp file' };
+		const ok_w = ufd.write(url) != null;
+		const ok_f = ufd.flush();
+		const ok_c = ufd.close();
+		if (!ok_w || !ok_f || !ok_c) {
+			unlink(url_tmp);
+			return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to write temp file' };
+		}
 	}
-	return true;
+
+	let flags = '';
+	if (length(url_tmp))
+		flags += ` --url-file ${url_tmp}`;
+	if (no_reload)
+		flags += ' --no-reload';
+	if (no_status)
+		flags += ' --no-status';
+
+	const fd = popen(`/usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc${flags} 2>/dev/null`, 'r');
+	if (!fd) {
+		if (length(url_tmp))
+			unlink(url_tmp);
+		return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to launch subscription updater' };
+	}
+
+	const raw = trim(fd.read('all') ?? '');
+	fd.close();
+	if (length(url_tmp))
+		unlink(url_tmp);
+
+	let parsed = null;
+	try {
+		parsed = json(raw);
+	}
+	catch (e) {
+		return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
+	}
+	if (type(parsed) != 'object')
+		return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
+
+	const code = (type(parsed.code) == 'int') ? parsed.code : 1;
+	return {
+		code: code,
+		imported: int(parsed.imported) || 0,
+		skipped: int(parsed.skipped) || 0,
+		active_node_cleared: parsed.active_node_cleared == true,
+		reloaded: parsed.reloaded == true,
+		message: type(parsed.message) == 'string' ? parsed.message : (code === 0 ? '' : 'Import failed')
+	};
 }
 
 function create_temp_yaml() {
@@ -152,6 +197,8 @@ function run_import_file(tmp_path) {
 
 function redact_log_line(line) {
 	let s = replace(line, /(token|password|passwd|key|secret|uuid)=[^&\s"']*/gi, '$1=***');
+	s = replace(s, /(authorization|cookie|set-cookie)\s*:\s*[^\r\n]*/gi, '$1: ***');
+	s = replace(s, /(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 ***');
 	s = replace(s, /(https?:\/\/[^\s/?#"']+)[^\s"']*/gi, '$1/***');
 	return s;
 }
@@ -189,7 +236,7 @@ const methods = {
 			if (length(active_node)) {
 				const n_cfg = uci.get_all('k2p_proxy', active_node);
 				if (type(n_cfg) == 'object')
-					active_node_remark = n_cfg.remarks || n_cfg.server || active_node;
+					active_node_remark = (type(n_cfg.remarks) == 'string' && length(n_cfg.remarks)) ? n_cfg.remarks : active_node;
 			}
 
 			const load_parts = split(trim(readfile('/proc/loadavg') ?? ''), /\s+/);
@@ -212,10 +259,9 @@ const methods = {
 				overlay_used_kb: ov.used_kb,
 				overlay_avail_kb: ov.avail_kb,
 				singbox_running: proc.singbox,
-				chinadns_running: proc.chinadns,
-				proxy_running: (proc.singbox || proc.chinadns) ? 1 : 0,
+				proxy_running: proc.singbox ? 1 : 0,
 				proxy_enabled: parse_bool(p_cfg.enabled),
-				proxy_mode: type(p_cfg.proxy_mode) == 'string' ? p_cfg.proxy_mode : 'gfw',
+				proxy_mode: type(p_cfg.proxy_mode) == 'string' ? p_cfg.proxy_mode : 'chnroute',
 				active_node: active_node,
 				active_node_remark: active_node_remark,
 				auto_failover: auto_failover,
@@ -300,127 +346,16 @@ const methods = {
 		args: { url: 'string' },
 		call: function(req) {
 			const raw_url = req.args?.url;
-			if (type(raw_url) != 'string')
-				return { code: 1, imported: 0, skipped: 0, message: 'Invalid subscription URL' };
-
-			const url = trim(raw_url);
-			if (!is_valid_http_url(url))
-				return { code: 1, imported: 0, skipped: 0, message: 'Only http:// and https:// URLs are allowed' };
-
-			const tmp = create_temp_yaml();
-			if (!tmp)
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Failed to create temp file' };
-
-			const q_url = `'${replace(url, /'/g, "'\\''")}'`;
-			const dl = popen(`/bin/uclient-fetch -q -T 15 -U 'clash-verge/v2.0.0' -O - ${q_url} 2>/dev/null`, 'r');
-			if (!dl) {
-				tmp.fd.close();
-				unlink(tmp.path);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Failed to download subscription URL' };
-			}
-
-			let total = 0;
-			let too_big = false;
-			let write_ok = true;
-			while (true) {
-				const chunk = dl.read(8192);
-				if (chunk == null || !length(chunk))
-					break;
-				total += length(chunk);
-				if (total > MAX_IMPORT_BYTES) {
-					too_big = true;
-					break;
-				}
-				if (tmp.fd.write(chunk) == null) {
-					write_ok = false;
-					break;
-				}
-			}
-
-			const dl_rc = dl.close();
-			const flushed = (!too_big && write_ok) ? tmp.fd.flush() : false;
-			const closed = tmp.fd.close();
-
-			if (too_big) {
-				unlink(tmp.path);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'YAML content exceeds 256 KiB limit' };
-			}
-			if (dl_rc !== 0) {
-				unlink(tmp.path);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Failed to download subscription URL' };
-			}
-			if (!write_ok || !flushed || !closed) {
-				unlink(tmp.path);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Failed to write temp file' };
-			}
-			if (total <= 0) {
-				unlink(tmp.path);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Downloaded subscription is empty' };
-			}
-
-			const res = run_import_file(tmp.path);
-			unlink(tmp.path);
-			return res;
+			if (type(raw_url) != 'string' || !length(trim(raw_url)))
+				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, message: 'Invalid subscription URL' };
+			return run_update_sub(raw_url, true, true);
 		}
 	},
 
 	update_sub: {
 		args: { url: 'string' },
 		call: function(req) {
-			let url_tmp = '';
-			if (type(req.args?.url) == 'string' && length(trim(req.args.url)) > 0) {
-				const url = trim(req.args.url);
-				if (!is_valid_http_url(url))
-					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Only http:// and https:// URLs are allowed' };
-				const ts = clock(true);
-				const base = ts ? `${ts[0]}_${ts[1]}` : `${time()}`;
-				url_tmp = `/tmp/k2p_url_${base}.txt`;
-				const ufd = open(url_tmp, 'wx', 0600);
-				if (!ufd)
-					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to create temp file' };
-				const ok_w = ufd.write(url) != null;
-				const ok_f = ufd.flush();
-				const ok_c = ufd.close();
-				if (!ok_w || !ok_f || !ok_c) {
-					unlink(url_tmp);
-					return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to write temp file' };
-				}
-			}
-
-			const cmd = length(url_tmp)
-				? `/usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc --url-file ${url_tmp} 2>/dev/null`
-				: `/usr/bin/ucode /usr/share/k2p_proxy/update_sub.uc 2>/dev/null`;
-			const fd = popen(cmd, 'r');
-			if (!fd) {
-				if (length(url_tmp))
-					unlink(url_tmp);
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Failed to launch subscription updater' };
-			}
-
-			const raw = trim(fd.read('all') ?? '');
-			fd.close();
-			if (length(url_tmp))
-				unlink(url_tmp);
-
-			let parsed = null;
-			try {
-				parsed = json(raw);
-			}
-			catch (e) {
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
-			}
-			if (type(parsed) != 'object')
-				return { code: 1, imported: 0, skipped: 0, active_node_cleared: false, reloaded: false, message: 'Invalid updater response' };
-
-			const code = (type(parsed.code) == 'int') ? parsed.code : 1;
-			return {
-				code: code,
-				imported: int(parsed.imported) || 0,
-				skipped: int(parsed.skipped) || 0,
-				active_node_cleared: parsed.active_node_cleared == true,
-				reloaded: parsed.reloaded == true,
-				message: type(parsed.message) == 'string' ? parsed.message : (code === 0 ? '' : 'Import failed')
-			};
+			return run_update_sub(req.args?.url, false, false);
 		}
 	},
 
@@ -444,6 +379,8 @@ const methods = {
 				});
 			});
 
+			const max_s = trim('' + (p_cfg.failover_max_nodes ?? '6'));
+			const failover_max_nodes = match(max_s, /^[0-9]+$/) ? int(max_s) : 6;
 			return {
 				code: 0,
 				proxy_enabled: parse_bool(p_cfg.enabled),
@@ -451,7 +388,7 @@ const methods = {
 				active_node: active_node,
 				auto_failover: parse_bool(p_cfg.auto_failover ?? '1'),
 				failover_interval: type(p_cfg.failover_interval) == 'string' ? p_cfg.failover_interval : '2m',
-				failover_max_nodes: int(p_cfg.failover_max_nodes ?? '6') || 0,
+				failover_max_nodes: failover_max_nodes,
 				nodes: nodes
 			};
 		}
@@ -535,24 +472,22 @@ const methods = {
 			if (!fd)
 				return { code: 1, lines: [], message: 'Failed to read system log' };
 
-			const raw = fd.read('all') ?? '';
-			fd.close();
-
-			const matched = [];
-			if (length(raw)) {
-				for (let line in split(raw, '\n')) {
-					if (match(line, /k2p_proxy|sing-box|k2p_panel/)) {
-						const cleaned = trim(redact_log_line(line));
-						if (length(cleaned))
-							push(matched, cleaned);
+			// Stream line-by-line keeping only a rolling window of `limit` lines
+			const lines = [];
+			while (true) {
+				const line = fd.read('line');
+				if (line == null || !length(line))
+					break;
+				if (match(line, /k2p_proxy|sing-box|k2p_panel/)) {
+					const cleaned = trim(redact_log_line(line));
+					if (length(cleaned)) {
+						push(lines, cleaned);
+						if (length(lines) > limit)
+							shift(lines);
 					}
 				}
 			}
-
-			const start = length(matched) > limit ? length(matched) - limit : 0;
-			const lines = [];
-			for (let i = start; i < length(matched); i++)
-				push(lines, matched[i]);
+			fd.close();
 
 			return { code: 0, lines: lines };
 		}

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-k2p-panel 2.2.0\n"
+"Project-Id-Version: luci-app-k2p-panel 2.3.1\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -276,6 +276,12 @@ msgstr "订阅地址无效"
 
 msgid "Only http:// and https:// URLs are allowed"
 msgstr "仅允许 http:// 和 https:// 订阅地址"
+
+msgid "Only public http:// and https:// URLs are allowed"
+msgstr "仅允许公网 http:// 和 https:// 订阅地址（禁止内网与回环地址）"
+
+msgid "Values above 24 hours are rounded up to whole days."
+msgstr "大于 24 小时时将按整天向上取整执行。"
 
 msgid "Failed to download subscription URL"
 msgstr "下载订阅内容失败"
